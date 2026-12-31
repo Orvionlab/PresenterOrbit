@@ -419,7 +419,7 @@ impl MediaBin {
                 .into_iter()
                 .filter_map(|field| Some(SelectOption::new(field.playback()?, t.t(field.title())))),
         );
-        let label_width = m.space_lg * 7.;
+        let label_width = m.space_lg * 8.;
         let owner = cx.weak_entity();
         let mut fields = div().flex().flex_col().gap(m.space_xs).child(
             Field::new(

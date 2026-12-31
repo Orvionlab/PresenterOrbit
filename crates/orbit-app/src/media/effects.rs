@@ -227,7 +227,7 @@ impl MediaBin {
             body = body.child(
                 Field::new(t.t("media.effects.preset"), control)
                     .inline()
-                    .label_width(theme.metrics.space_lg * 7.),
+                    .label_width(theme.metrics.space_lg * 8.),
             );
         }
         for (index, effect) in effects.iter().enumerate() {

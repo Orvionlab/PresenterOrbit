@@ -5,21 +5,22 @@ use gpui::{
 use orbit_ui::{icon, theme::Theme};
 
 // Reserve the native AppKit button cluster at the left of the menu.
-pub(super) const TRAFFIC_LIGHTS_WIDTH: f32 = 72.;
+pub(crate) const TRAFFIC_LIGHTS_WIDTH: f32 = 72.;
+/// AppKit positions the native buttons by their top-left corner.
+pub(crate) const TRAFFIC_LIGHT_SIZE: f32 = 14.;
 
-pub(super) fn integrated(window: &Window) -> bool {
+pub(crate) fn integrated(window: &Window) -> bool {
     !window.is_fullscreen()
         && (cfg!(any(target_os = "windows", target_os = "macos"))
             || matches!(window.window_decorations(), Decorations::Client { .. }))
 }
 
-pub(super) fn controls(window: &Window, theme: &Theme) -> Div {
-    use WindowControlArea::{Close, Drag, Max, Min};
-
+/// Fills the free width of a title bar and moves the window.
+pub(crate) fn drag_area(window: &Window) -> Div {
     let supported = window.window_controls();
-    let drag = div().flex_1().map(|area| {
+    div().flex_1().map(|area| {
         if cfg!(target_os = "windows") {
-            return area.window_control_area(Drag);
+            return area.window_control_area(WindowControlArea::Drag);
         }
         area.on_mouse_down(MouseButton::Left, move |event, window, _| {
             if event.click_count == 2 {
@@ -40,8 +41,18 @@ pub(super) fn controls(window: &Window, theme: &Theme) -> Div {
                 })
             },
         )
-    });
-    let bar = div().flex().flex_1().items_stretch().child(drag);
+    })
+}
+
+pub(crate) fn controls(window: &Window, theme: &Theme) -> Div {
+    use WindowControlArea::{Close, Drag, Max, Min};
+
+    let supported = window.window_controls();
+    let bar = div()
+        .flex()
+        .flex_1()
+        .items_stretch()
+        .child(drag_area(window));
     if cfg!(target_os = "macos") {
         return bar;
     }
@@ -96,7 +107,7 @@ pub(super) fn controls(window: &Window, theme: &Theme) -> Div {
     }))
 }
 
-pub(super) fn resize_handles(window: &Window, theme: &Theme) -> Vec<Div> {
+pub(crate) fn resize_handles(window: &Window, theme: &Theme) -> Vec<Div> {
     use CursorStyle::*;
     use ResizeEdge::*;
 

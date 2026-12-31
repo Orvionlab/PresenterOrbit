@@ -1,5 +1,6 @@
 use super::video_loop::{LoopNumber, LOOP_COUNT, LOOP_TIME};
 use super::*;
+use crate::view::titlebar;
 use orbit_ui::controls::{
     range_state, CheckboxField, Field, InputEvent, NumberInput, RangeInput, SliderEvent,
 };
@@ -393,7 +394,7 @@ impl MediaBin {
             }),
         )
         .inline()
-        .label_width(cx.theme().metrics.space_lg * 7.)
+        .label_width(cx.theme().metrics.space_lg * 8.)
         .into_any_element()
     }
     pub(super) fn property_time(
@@ -515,7 +516,7 @@ impl MediaBin {
                 })),
         )
         .inline()
-        .label_width(cx.theme().metrics.space_lg * 7.)
+        .label_width(cx.theme().metrics.space_lg * 8.)
     }
 
     /// Moves the in or out point to where the preview is now.
@@ -604,7 +605,7 @@ impl MediaBin {
                 .child(div().flex_none().w(m.space_lg * 4.5).child(input)),
         )
         .inline()
-        .label_width(m.space_lg * 7.)
+        .label_width(m.space_lg * 8.)
     }
 
     pub(super) fn inspected_item(&self, cx: &gpui::App) -> Option<Value> {
@@ -962,13 +963,14 @@ impl MediaBin {
         div().w_full().children(self.inspector_transition.clone())
     }
 
-    pub(crate) fn inspector(
+    /// The title and content of the inspector window, or nothing when it has to close.
+    pub(super) fn inspector(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
+    ) -> Option<(String, gpui::AnyElement)> {
         if !self.inspector_open {
-            return div().into_any_element();
+            return None;
         }
         let t = *cx.global::<Translator>();
         let theme = *cx.theme();
@@ -987,7 +989,7 @@ impl MediaBin {
             self.inspector_open = false;
             self.stop_video_inspection(cx);
             self.audition(false, cx);
-            return div().into_any_element();
+            return None;
         };
         let is_macro = self.macro_media.is_some();
         let is_slide = self.slide_media.is_some();
@@ -1005,10 +1007,8 @@ impl MediaBin {
         let viewport = window.viewport_size();
         let visual = matches!(item["type"].as_str(), Some("image" | "video"));
         let playable = matches!(item["type"].as_str(), Some("audio" | "video"));
-        let width = (viewport.width * 0.94).min(metrics.control_height * 40.);
-        let height = (viewport.height * 0.80).min(metrics.row_height * 23.);
-        let settings_width = metrics.control_height * 11.;
-        let split = width >= settings_width * 2.;
+        let settings_width = settings_width(&metrics);
+        let split = viewport.width >= settings_width * 2.;
         if video.is_none() {
             self.request_details_as(self.inspector_details_id(), &item, cx);
         }
@@ -1165,7 +1165,7 @@ impl MediaBin {
                 body = body.child(
                     div()
                         .flex()
-                        .pl(metrics.space_lg * 7. + metrics.space_sm)
+                        .pl(metrics.space_lg * 8. + metrics.space_sm)
                         .child(
                             CheckboxField::new(key, t.t(label), item[key] == true)
                                 .compact()
@@ -1195,7 +1195,7 @@ impl MediaBin {
                             .child(property_clock(0.)),
                     )
                     .inline()
-                    .label_width(metrics.space_lg * 7.),
+                    .label_width(metrics.space_lg * 8.),
                 )
                 .child(self.property_time(
                     ("delaySeconds", "media.transport.delayTime"),
@@ -1256,14 +1256,7 @@ impl MediaBin {
         }
         if tab == 1 && item["type"] == "image" {
             body = body
-                .child(
-                    div()
-                        .flex_none()
-                        .w_full()
-                        .h(metrics.space_2xs)
-                        .bg(theme.colors.border_strong)
-                        .my(metrics.space_xs),
-                )
+                .child(orbit_ui::controls::separator(&theme).my(metrics.space_xs))
                 .child(self.property_time(
                     (next_cue::PICTURE_DURATION, "media.inspector.duration"),
                     next_cue::picture_duration(&item),
@@ -1301,14 +1294,7 @@ impl MediaBin {
         }
         if tab == 1 && item["type"] == "video" {
             body = body
-                .child(
-                    div()
-                        .flex_none()
-                        .w_full()
-                        .h(metrics.space_2xs)
-                        .bg(theme.colors.border_strong)
-                        .my(metrics.space_xs),
-                )
+                .child(orbit_ui::controls::separator(&theme).my(metrics.space_xs))
                 .child(self.video_loop_fields(&item, window, cx));
         }
         if tab == 1 && playable {
@@ -1333,7 +1319,7 @@ impl MediaBin {
                             property_clock(range.end - range.start),
                         )
                         .inline()
-                        .label_width(metrics.space_lg * 7.),
+                        .label_width(metrics.space_lg * 8.),
                     );
             }
         }
@@ -1396,7 +1382,7 @@ impl MediaBin {
                     surface.bg(theme.colors.preview_matte_bg)
                 })
                 .when(split, |surface| surface.flex_1())
-                .when(!split, |surface| surface.h(height * 0.26));
+                .when(!split, |surface| surface.h(viewport.height * 0.26));
             let surface = if let Some((_, source, _)) = &video {
                 surface.child(self.video_inspector_preview(source, window, cx))
             } else if visual {
@@ -1455,71 +1441,94 @@ impl MediaBin {
             .bg(theme.colors.panel_bg_strong)
             .overflow_y_scroll()
             .child(body);
-        let weak = cx.weak_entity();
-        let mut inspector = orbit_ui::controls::Dialog::new(
-            "media-asset-inspector",
-            inspector_title(&item),
-            t.t("media.inspector.close"),
-            move |_, _, cx| {
-                let _ = weak.update(cx, |this, cx| {
-                    this.clear_macro_inspector();
-                    this.inspector_open = false;
-                    this.stop_video_inspection(cx);
-                    this.marker_menu = None;
-                    this.marker_editor = None;
-                    this.effect_menu = None;
-                    this.effect_preset_dialog = None;
-                    this.routing_open = false;
-                    this.inspector_transition = None;
-                    this.preview_trim_drag = None;
-                    this.preview_marker_drag = None;
-                    this.crop_drag = None;
-                    this.effect_preview_key = Value::Null;
-                    this.audition(false, cx);
-                    cx.notify();
-                });
-            },
-        )
-        .width(width)
-        .compact_header()
-        .dim_backdrop(false)
-        .close_on_enter(false)
-        .flush()
-        .action(
-            div()
-                .id("media-inspector-tab-bar")
-                .debug_selector(|| "media-inspector-tab-bar".into())
-                .flex()
-                .when(split, |strip| {
-                    strip.w(settings_width
-                        - metrics.panel_padding
-                        - metrics.space_sm
-                        - metrics.space_xs
-                        - metrics.control_height_compact)
-                })
-                .child(tabs),
-        )
-        .child(
-            div()
-                .flex()
-                .h(height)
-                .when(!split, |pane| pane.flex_col())
-                .child(preview)
-                .child(settings),
-        );
+        let title = inspector_title(&item);
+        let integrated = titlebar::integrated(window);
+        let picker = self
+            .inspector_title_picker(&item, &title, cx)
+            .map(|picker| picker.flex().items_center().pl(metrics.space_xs));
+        let single = picker.is_none();
+        let header = div()
+            .flex()
+            .flex_none()
+            .items_stretch()
+            .h(metrics.control_height)
+            .border_b_1()
+            .border_color(theme.colors.border)
+            .bg(theme.colors.panel_bg_strong)
+            .when(integrated && cfg!(target_os = "macos"), |header| {
+                header.pl(gpui::px(titlebar::TRAFFIC_LIGHTS_WIDTH))
+            })
+            .children(picker)
+            .child(
+                titlebar::drag_area(window)
+                    .flex()
+                    .items_center()
+                    .min_w(metrics.control_height)
+                    .px(metrics.space_sm)
+                    .when(single, |area| {
+                        area.child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(metrics.font_lg)
+                                .text_color(theme.colors.text_strong)
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .child(title.clone()),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_stretch()
+                    .when(split, |strip| strip.w(settings_width))
+                    .child(
+                        div()
+                            .id("media-inspector-tab-bar")
+                            .debug_selector(|| "media-inspector-tab-bar".into())
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .child(tabs),
+                    )
+                    .when(integrated, |strip| {
+                        strip.child(titlebar::controls(window, &theme))
+                    }),
+            );
         if self.inspector_rename {
             if let Some((input, _)) = self.inputs.get("inspector-action-name") {
-                inspector = inspector.initial_focus(input.read(cx).focus_handle(cx));
+                let focus = input.read(cx).focus_handle(cx);
+                window.defer(cx, move |window, cx| focus.focus(window, cx));
             }
             self.inspector_rename = false;
         }
-        div()
-            .child(inspector)
+        let content = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .when(!split, |pane| pane.flex_col())
+                    .child(preview)
+                    .child(settings),
+            )
             .children(self.effect_menu(&item, cx))
             .children(self.effect_preset_dialog(cx))
-            .into_any_element()
+            .into_any_element();
+        Some((title, content))
     }
 }
+
+/// Wide enough for the longest label on one line.
+pub(super) fn settings_width(metrics: &orbit_ui::Metrics) -> gpui::Pixels {
+    metrics.control_height * 12.
+}
+
 pub(super) fn set_asset_field(item: &mut Value, key: &str, value: Value) {
     if key == "backgroundScale" {
         if let Some(scale) = value.as_str() {

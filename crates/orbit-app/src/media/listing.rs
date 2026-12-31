@@ -264,24 +264,9 @@ impl MediaBin {
             ))
     }
 
-    pub(super) fn table_row(&self, item: &Value, index: usize, cx: &Context<Self>) -> AnyElement {
+    /// The thumbnail of an item, as high as a list row and as wide as its container.
+    pub(super) fn item_picture(&self, item: &Value, cx: &Context<Self>) -> gpui::Div {
         let theme = *cx.theme();
-        let t = *cx.global::<Translator>();
-        let live = &self.runtime.output.read(cx).live;
-        let layer = menu::option_value(item, live, "backgroundBehavior");
-        let layer_label = t.t(if layer == "background" {
-            "media.behavior.background"
-        } else {
-            "media.behavior.foreground"
-        });
-        let layer_selector = format!("media-layer-{layer}-{}", text(item, "id"));
-        let transition = menu::option_value(item, live, "backgroundTransition");
-        let transition = match (layer.as_str(), transition.as_str()) {
-            ("foreground", _) | (_, "none") => String::new(),
-            (_, "cut") => t.t("media.transition.cut"),
-            (_, "dissolve") => t.t("media.transition.dissolve"),
-            _ => transition,
-        };
         let picture = div()
             .relative()
             .overflow_hidden()
@@ -309,13 +294,34 @@ impl MediaBin {
                     .object_fit(gpui::ObjectFit::Contain),
             )
         } else {
-            picture.child(orbit_ui::icon(if item["type"] == "video" {
-                "video"
-            } else {
-                "polaroid"
+            picture.child(orbit_ui::icon(match text(item, "type") {
+                "video" => "video",
+                "audio" => "music",
+                _ => "polaroid",
             }))
         };
-        let picture = picture.children(self.cloud_badge(text(item, "id"), cx));
+        picture.children(self.cloud_badge(text(item, "id"), cx))
+    }
+
+    pub(super) fn table_row(&self, item: &Value, index: usize, cx: &Context<Self>) -> AnyElement {
+        let theme = *cx.theme();
+        let t = *cx.global::<Translator>();
+        let live = &self.runtime.output.read(cx).live;
+        let layer = menu::option_value(item, live, "backgroundBehavior");
+        let layer_label = t.t(if layer == "background" {
+            "media.behavior.background"
+        } else {
+            "media.behavior.foreground"
+        });
+        let layer_selector = format!("media-layer-{layer}-{}", text(item, "id"));
+        let transition = menu::option_value(item, live, "backgroundTransition");
+        let transition = match (layer.as_str(), transition.as_str()) {
+            ("foreground", _) | (_, "none") => String::new(),
+            (_, "cut") => t.t("media.transition.cut"),
+            (_, "dissolve") => t.t("media.transition.dissolve"),
+            _ => transition,
+        };
+        let picture = self.item_picture(item, cx);
         columns(
             [
                 div().child(index.to_string()).into_any_element(),

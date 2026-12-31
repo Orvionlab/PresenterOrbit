@@ -14,3 +14,5 @@ To add a window:
 4. Test the native launch, isolated content, and close behavior.
 
 Auxiliary windows use the existing settings runtime composition. It loads settings and subscribes to settings/screen changes, while the main window continues to own presentation output and automation. A window that needs other feature controllers should explicitly extend that composition boundary.
+
+The media inspector is a separate native window too (`crates/orbit-app/src/media/inspector_window.rs`), but it is created when it opens and destroyed when it closes. It shares the title bar of the main window: caption buttons at the right on Windows and Linux, traffic lights at the left on macOS.

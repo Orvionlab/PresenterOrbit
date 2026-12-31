@@ -67,20 +67,27 @@ impl MediaBin {
     }
 
     fn selected_items(&self) -> impl Iterator<Item = &Value> {
-        let (rows, visible) = if self.audio {
+        self.selected_items_in(self.audio)
+    }
+
+    pub(super) fn selected_items_in(&self, audio: bool) -> impl Iterator<Item = &Value> {
+        let (rows, visible) = if audio {
             (&self.audio_rows, &self.audio_visible)
         } else {
             (&self.rows, &self.visible)
         };
-        visible.iter().map(|&index| &rows[index]).filter(|item| {
-            let id = text(item, "id");
-            if self.audio {
-                self.audio_item_selection.contains(id)
-                    || self.audio_item_selection.is_empty() && id == self.selected
-            } else {
-                self.graphics_selected.contains(id)
-            }
-        })
+        visible
+            .iter()
+            .map(|&index| &rows[index])
+            .filter(move |item| {
+                let id = text(item, "id");
+                if audio {
+                    self.audio_item_selection.contains(id)
+                        || self.audio_item_selection.is_empty() && id == self.selected
+                } else {
+                    self.graphics_selected.contains(id)
+                }
+            })
     }
 
     pub(super) fn selected_ids(&self) -> Vec<String> {

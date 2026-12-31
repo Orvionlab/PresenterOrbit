@@ -3,7 +3,7 @@ use std::path::PathBuf;
 #[path = "e2e/mod.rs"]
 mod e2e;
 mod slide_tools;
-mod titlebar;
+pub(crate) mod titlebar;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -3378,11 +3378,6 @@ impl Render for AppView {
                     .into_any_element()
             }
             Status::NoWorkspace | Status::Ready => {
-                let canvas_media_inspector =
-                    (self.canvas_open && !self.media.read(cx).motion_editor_open()).then(|| {
-                        self.media
-                            .update(cx, |media, cx| media.inspector(window, cx))
-                    });
                 let menu = self.menu.as_ref().map(|menu| {
                     let id = menu.id;
                     ContextMenu::new(
@@ -3540,7 +3535,6 @@ impl Render for AppView {
                 .child(self.shell(width, window, cx))
                 .children(titlebar::resize_handles(window, &theme))
                 .children(palette)
-                .children(canvas_media_inspector)
                 .children(menu)
                 .child(self.search.clone())
                 .children(error)

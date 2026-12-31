@@ -14,6 +14,8 @@ mod effects;
 mod gesture;
 #[path = "inspector.rs"]
 mod inspector;
+#[path = "inspector_window.rs"]
+mod inspector_window;
 #[path = "macro_inspector.rs"]
 mod macro_inspector;
 pub(crate) use macro_inspector::{ActionOwner, MacroMedia};
@@ -111,6 +113,9 @@ pub struct MediaBin {
     macro_media: Option<MacroMedia>,
     slide_media: Option<macro_inspector::SlideMedia>,
     inspector_open: bool,
+    inspector_window: inspector_window::InspectorWindowState,
+    /// The open title menu, with the focus to give back when it closes.
+    inspector_picker: Option<(gpui::Bounds<gpui::Pixels>, Option<gpui::FocusHandle>)>,
     inspector_video_input: bool,
     inspector_choice: crate::settings::rows::ChoiceMenu,
     video_action: Option<video_inputs_inspector::VideoAction>,
@@ -425,6 +430,8 @@ impl MediaBin {
             macro_media: None,
             slide_media: None,
             inspector_open: false,
+            inspector_window: Default::default(),
+            inspector_picker: None,
             inspector_video_input: false,
             inspector_choice: Default::default(),
             video_action: None,
@@ -661,8 +668,7 @@ impl MediaBin {
         self.transport_rate_slider = None;
         self.menu_position = None;
         self.inspector_tab = 0;
-        self.inspector_open = true;
-        cx.notify();
+        self.show_inspector(cx);
     }
 
     pub(crate) fn open_marker_inspector(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -684,6 +690,8 @@ impl MediaBin {
         self.routing_open = false;
         self.routing_sliders.clear();
         self.preview_trim_drag = None;
+        self.crop_drag = None;
+        self.inspector_picker = None;
         self.audition(false, cx);
         self.preview_position = 0.;
         self.effect_preview_key = Value::Null;
@@ -2745,15 +2753,12 @@ impl Render for MediaBin {
                     .into_any_element()
             })
             .child(footer);
-        let inspector = (!self.inspects_library() || video_inputs == self.inspector_video_input)
-            .then(|| self.inspector(window, cx));
         let content = div()
             .flex()
             .flex_1()
             .min_h_0()
             .children(sidebar)
-            .child(body)
-            .children(inspector);
+            .child(body);
         div()
             .id("media-bin")
             .flex()

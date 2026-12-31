@@ -28,7 +28,7 @@ impl MediaBin {
         self.clear_macro_inspector();
         self.stop_video_inspection(cx);
         self.reset_inspector_fields();
-        self.inspector_open = true;
+        self.show_inspector(cx);
         self.inspector_video_input = true;
         self.inspector_tab = 0;
         self.video_action = Some(VideoAction {
@@ -72,7 +72,7 @@ impl MediaBin {
         self.select_asset(id, cx);
         self.inputs.clear();
         self.menu_position = None;
-        self.inspector_open = true;
+        self.show_inspector(cx);
         self.inspector_video_input = true;
         self.inspector_rename = rename;
         self.video_inspector_source = None;

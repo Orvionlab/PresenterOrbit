@@ -3385,10 +3385,6 @@
   "@media.create.smartPlaylist": {
     "description": "User-facing smart playlist text in the media interface."
   },
-  "media.inspector.close": "Close media inspector",
-  "@media.inspector.close": {
-    "description": "User-facing close text in the media interface."
-  },
   "media.inspector.title": "Media inspector",
   "@media.inspector.title": {
     "description": "User-facing title text in the media interface."
