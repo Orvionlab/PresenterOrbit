@@ -34,7 +34,7 @@ On macOS and Linux, crashes in native code and hangs leave no report. On Windows
 ## Setup
 
 1. Create a Sentry organization with data storage location **EU**, which cannot be changed later, and a project with platform Rust.
-2. In the project's security and privacy settings, turn on **Prevent Storing of IP Addresses**, and leave **Store Minidumps As Attachments** off.
+2. In the project's security and privacy settings, turn on **Prevent Storing of IP Addresses**, add the advanced data scrubbing rule `[Remove] [Anything] from [$user.geo.**]` (Sentry otherwise keeps the city it derives from the address), and leave **Store Minidumps As Attachments** off.
 3. Set these in the GitHub environment `release`: the variables `PRESENTER_ORBIT_SENTRY_DSN`, `SENTRY_ORG` and `SENTRY_PROJECT`, and the secret `SENTRY_AUTH_TOKEN` (an organization token that may upload debug files).
 
 The release workflow builds the DSN into the executable, keeps the debug symbols out of the packages, and uploads them. Without the variable, releases send nothing.

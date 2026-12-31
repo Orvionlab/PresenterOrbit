@@ -131,11 +131,14 @@ impl Courier {
             match super::answer(&self.settings).or(agreed.then_some(true)) {
                 Some(true) => {
                     let bytes = std::fs::read(&path).map_err(|error| error.to_string())?;
-                    let response = self
+                    let mut response = self
                         .agent
                         .post(&self.url)
                         .header("X-Sentry-Auth", &self.auth)
                         .send(&bytes)
+                        .map_err(|error| error.to_string())?;
+                    // An unread answer spoils the connection for the next report, which then times out.
+                    std::io::copy(&mut response.body_mut().as_reader(), &mut std::io::sink())
                         .map_err(|error| error.to_string())?;
                     let status = response.status();
                     if status.is_server_error() || matches!(status.as_u16(), 408 | 429) {
