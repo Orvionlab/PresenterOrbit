@@ -5672,22 +5672,12 @@ pub(crate) fn apply_presentation_slide_group(
         None
     };
     let mut slides = presentation_item_slides(item)?;
-    let mut section_change = None;
     for index in slide_mutation_indices(&slides, operation)? {
         remove_repeated_imported_groups(&mut slides, index);
         let group = group.or_else(|| slide_group_id(&slides[index]).is_none().then_some(NO_GROUP));
         let slide = slides[index]
             .as_object_mut()
             .ok_or("Presentation slides must be objects.")?;
-        if let (Some(old), Some(new)) = (slide.get("groupId").and_then(Value::as_str), group) {
-            if old != new
-                && old != NO_GROUP
-                && new != NO_GROUP
-                && (local.is_some() || crate::output_arrangement::is_local_group(old))
-            {
-                section_change = Some((old.to_string(), new));
-            }
-        }
         if group.is_none_or(|group| {
             group == NO_GROUP || slide.get("groupId").and_then(Value::as_str) != Some(group)
         }) {
@@ -5704,30 +5694,113 @@ pub(crate) fn apply_presentation_slide_group(
             slide.remove("groupId");
         }
     }
-    if let Some((old, new)) =
-        section_change.filter(|(old, _)| !slides.iter().any(|slide| slide["groupId"] == *old))
-    {
-        let section = format!("section-{old}");
-        for arrangement in item
-            .get_mut("arrangements")
-            .and_then(Value::as_array_mut)
-            .into_iter()
-            .flatten()
-        {
-            for id in arrangement
-                .get_mut("sectionIds")
-                .and_then(Value::as_array_mut)
-                .into_iter()
-                .flatten()
-            {
-                if *id == section {
-                    *id = json!(format!("section-{new}"));
-                }
-            }
-        }
-    }
     set_presentation_item_slides(item, slides)?;
     normalize_presentation_item_groups(item);
+    Ok(())
+}
+
+/// The section of each slide, and whether that section is the position of a slide without a group.
+fn slide_sections(slides: &[Value]) -> Vec<(String, bool)> {
+    (0..slides.len())
+        .map(|index| {
+            (
+                crate::output_arrangement::slide_section_id(slides, index),
+                effective_slide_group_id(slides, index).is_none(),
+            )
+        })
+        .collect()
+}
+
+/// Arrangements name sections by group or slide position, so an edit that changes either must
+/// rename them for the arrangement to keep its slides.
+fn update_arrangement_sections(item: &mut Value, slides: &[Value]) -> Result<(), String> {
+    let previous = presentation_item_slides(item)?;
+    let before = slide_sections(&previous);
+    let after = slide_sections(slides);
+    if before == after
+        && previous
+            .iter()
+            .zip(slides)
+            .all(|(old, new)| old["id"] == new["id"])
+    {
+        return Ok(());
+    }
+    let mut arrangements = presentation_arrangements(item)?;
+    if arrangements.is_empty() {
+        return Ok(());
+    }
+    let mut origins: Vec<Option<&str>> = slides
+        .iter()
+        .map(|slide| {
+            let index = previous.iter().position(|old| old["id"] == slide["id"])?;
+            Some(before[index].0.as_str())
+        })
+        .collect();
+    // A new slide without a group plays next to its neighbour.
+    for index in 1..slides.len() {
+        if origins[index].is_none() && after[index].1 {
+            origins[index] = origins[index - 1];
+        }
+    }
+    for index in (1..slides.len()).rev() {
+        if origins[index - 1].is_none() && after[index - 1].1 {
+            origins[index - 1] = origins[index];
+        }
+    }
+    for arrangement in &mut arrangements {
+        let old = arrangement_section_ids(arrangement)?;
+        let starts: Option<Vec<usize>> = old
+            .iter()
+            .map(|id| before.iter().position(|(section, _)| section == id))
+            .collect();
+        // Dragging a slide without a group moves it here too, unless the arrangement has its own order.
+        let follows_slides = starts.is_some_and(|starts| {
+            starts.iter().any(|&index| before[index].1) && starts.is_sorted_by(|a, b| a < b)
+        });
+        let mut added_for = HashMap::new();
+        let mut next: Vec<&String> = Vec::new();
+        for id in &old {
+            let Some((_, was_position)) = before.iter().find(|(section, _)| section == id) else {
+                if !after
+                    .iter()
+                    .any(|(section, position)| *position && section == id)
+                {
+                    next.push(id);
+                }
+                continue;
+            };
+            let mut replacements: Vec<&String> = Vec::new();
+            for (index, _) in origins
+                .iter()
+                .enumerate()
+                .filter(|(_, origin)| **origin == Some(id.as_str()))
+            {
+                let (mut section, mut position) = (&after[index].0, after[index].1);
+                // An explicit section still holds the slide after its group changes.
+                if !was_position && slides[index]["sectionId"] == *id {
+                    (section, position) = (id, false);
+                }
+                let keep = position
+                    || section == id
+                    || (!old.contains(section) && *added_for.entry(section).or_insert(id) == id);
+                if keep && !replacements.contains(&section) {
+                    replacements.push(section);
+                }
+            }
+            if !was_position && !origins.contains(&Some(id.as_str())) {
+                next.push(id);
+            }
+            next.extend(replacements);
+        }
+        if follows_slides {
+            let start = |id: &String| after.iter().position(|(section, _)| section == id);
+            if next.iter().all(|id| start(id).is_some()) {
+                next.sort_by_key(|id| start(id));
+            }
+        }
+        arrangement["sectionIds"] = json!(next);
+    }
+    item["arrangements"] = Value::Array(arrangements);
     Ok(())
 }
 
@@ -6203,6 +6276,7 @@ fn optional_slide_insert_before_index(
 }
 
 fn set_presentation_item_slides(item: &mut Value, slides: Vec<Value>) -> Result<(), String> {
+    update_arrangement_sections(item, &slides)?;
     item.as_object_mut()
         .ok_or_else(|| "Presentation item must be an object.".to_string())?
         .insert("slides".to_string(), Value::Array(slides));
