@@ -99,21 +99,19 @@ pub(super) fn losses(layer: &Value, reference: &str, findings: &mut Vec<String>)
             .flatten()
             .enumerate()
         {
-            let wrapped = json!({"build":child});
             if super::super::import_export_report::present(&child["transition"]) {
                 findings.push(format!("{reference}/textReveal/children/{index}/transition: ChildBuild has no independent transition field"));
             }
-            let mut child_findings = Vec::new();
+            // ChildBuild stores its identity and position itself, so neither is a loss.
+            let mut build = child.clone();
+            if let Some(fields) = build.as_object_mut() {
+                fields.retain(|key, _| key != "id" && key != "index");
+            }
             object_losses(
-                &wrapped,
+                &json!({"build":build}),
                 "build",
                 &format!("{reference}/textReveal/children/{index}"),
-                &mut child_findings,
-            );
-            findings.extend(
-                child_findings.into_iter().filter(|value| {
-                    !value.contains("/build/id:") && !value.contains("/build/index:")
-                }),
+                findings,
             );
         }
     }

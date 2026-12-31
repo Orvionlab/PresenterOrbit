@@ -16,9 +16,7 @@ pub struct RssItem {
 
 /// Fetch an RSS or Atom feed through the cross-platform Rust HTTP client.
 ///
-/// The renderer consumes only the normalized `items` array. Keeping the HTTP
-/// request in the Tauri host means this works on Windows, macOS, and Linux
-/// without requiring an operating-system HTTP executable.
+/// The interface consumes only the normalized `items` array.
 pub fn fetch_feed(raw_url: &str) -> Result<Value, String> {
     Ok(json!({ "items": fetch_items(raw_url)? }))
 }

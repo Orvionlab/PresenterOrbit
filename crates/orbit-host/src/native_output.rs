@@ -41,7 +41,7 @@ struct LayerBounds {
     height: u32,
 }
 
-/// Presents compositor-owned BGRA layers directly to a native Tauri window.
+/// Presents compositor-owned BGRA layers directly to a native window.
 /// Static layer textures persist across presentations, and changes upload only
 /// the affected pixel rectangle before the GPU composites the layers.
 pub struct NativeOutputSurface {

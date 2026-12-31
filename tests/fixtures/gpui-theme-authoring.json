@@ -696,7 +696,7 @@
     }
   },
   {
-    "name": "feathering style accepts the three styles",
+    "name": "feathering style accepts outside",
     "kind": "shape",
     "field": "featheringStyle",
     "value": "outside",

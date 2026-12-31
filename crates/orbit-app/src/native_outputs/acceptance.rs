@@ -58,22 +58,26 @@ fn pixel(image: &DynamicImage) -> [u8; 4] {
 fn red(pixel: [u8; 4]) -> bool {
     pixel[0] > 200 && pixel[1] < 40 && pixel[2] < 40 && pixel[3] == 255
 }
-fn fixture() -> Result<String, String> {
+/// The address of the test pages, and a signal for each request that reached the page that never answers.
+fn fixture() -> Result<(String, mpsc::Receiver<()>), String> {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|error| error.to_string())?;
     let base = format!(
         "http://{}/",
         listener.local_addr().map_err(|error| error.to_string())?
     );
+    let (hanging, hung) = mpsc::channel();
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else {
                 break;
             };
+            let hanging = hanging.clone();
             std::thread::spawn(move || {
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                 let mut request = [0; 4096];
                 let read = stream.read(&mut request).unwrap_or(0);
                 if request[..read].starts_with(b"GET /hang ") {
+                    let _ = hanging.send(());
                     std::thread::sleep(Duration::from_secs(60));
                     return;
                 }
@@ -88,11 +92,12 @@ fn fixture() -> Result<String, String> {
             });
         }
     });
-    Ok(base)
+    Ok((base, hung))
 }
 fn exercise(
     host: &orbit_host::Host,
     base: &str,
+    hung: mpsc::Receiver<()>,
     stall: oneshot::Sender<()>,
     started: mpsc::Receiver<()>,
     finished: Arc<std::sync::atomic::AtomicBool>,
@@ -164,6 +169,8 @@ fn exercise(
         .0;
     // Match the old no-timeout contract: a hung page must not hold up other pages or GPUI.
     orbit_host::web_capture::frame(&format!("{base}hang"), width, height)?;
+    hung.recv_timeout(Duration::from_secs(30))
+        .map_err(|_| "The browser never requested the hanging page.")?;
     stall.send(()).map_err(|_| "The GPUI stall task stopped.")?;
     started
         .recv_timeout(Duration::from_secs(10))
@@ -214,7 +221,7 @@ pub fn run() {
             .as_nanos()
     ));
     std::fs::create_dir_all(&directory).expect("acceptance data directory");
-    let base = fixture().expect("acceptance HTTP server");
+    let (base, hung) = fixture().expect("acceptance HTTP server");
     let (sender, mut receiver) = unbounded();
     let (host, services) = crate::shell::build_host_with(
         sender,
@@ -254,7 +261,7 @@ pub fn run() {
         })
         .detach();
         std::thread::spawn(move || {
-            let result = exercise(&host, &base, stall, started, worker_finished);
+            let result = exercise(&host, &base, hung, stall, started, worker_finished);
             *saved.lock().unwrap() = Some(result);
             let _ = done.send(());
         });

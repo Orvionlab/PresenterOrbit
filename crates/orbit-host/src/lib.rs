@@ -8219,10 +8219,9 @@ fn find_target_monitor<'a>(
                     .is_some_and(|name| monitor_identity_matches(target_id, name))
             })
         })
-        // Older Tauri builds exposed unnamed monitors as display-N. Keep that
-        // index form valid for workspaces saved by those builds.
+        // An unnamed monitor is identified by its index, as display-N.
         .or_else(|| monitor_index_from_target_id(target_id).and_then(|index| monitors.get(index)))
-        // Previously persisted numeric IDs cannot be translated to a Tauri
+        // Previously persisted numeric IDs cannot be translated to a
         // monitor name. Route those legacy IDs to the primary display. A named
         // display that is disconnected must not cover the operator's screen.
         .or_else(|| {

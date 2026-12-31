@@ -1,6 +1,6 @@
 name: GPUI burn-in
 
-# Repeats the test suites and packaged smoke test. Service-length output testing still needs real hardware.
+# Runs the end-to-end workflows once and repeats the packaged smoke test. Service-length output testing still needs real hardware.
 on:
   schedule:
     - cron: "30 3 * * 3"
@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   burn-in:
-    name: Repeat GPUI tests and smoke runs
+    name: Repeat packaged smoke runs
     if: github.event.repository.private == true
     runs-on: [self-hosted, Windows, X64, orbit-package-tests]
     timeout-minutes: 120

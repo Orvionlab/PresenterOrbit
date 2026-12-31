@@ -1,4 +1,4 @@
-//! Privacy-safe diagnostics for the native Tauri host.
+//! Privacy-safe diagnostics for the native host.
 //!
 //! Diagnostics intentionally contain only runtime metadata, a small allowlist
 //! of settings, and recent structured log entries.  Workspace content, file

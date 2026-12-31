@@ -10,7 +10,7 @@ const SETTINGS_FILE_NAME: &str = "settings.json";
 
 /// Settings persisted by earlier desktop builds and understood by the shared
 /// application contract. Keeping this list explicit prevents obsolete or
-/// host-only values from being copied into the Tauri store.
+/// host-only values from being copied into the current settings file.
 const COMPATIBLE_KEYS: &[&str] = &[
     "audioSettings",
     "generalSettings",
@@ -145,8 +145,8 @@ pub fn normalize_screen_config_value(value: &Value) -> Value {
             .expect("default screen configuration must be an object")
             .clone();
         screen.extend(config.clone());
-        // Stage layout selection is persisted in Configuration/Stage/Stage.json
-        // as a screen assignment, never alongside the per-screen hardware or
+        // Stage layout selection is persisted in the workspace
+        // as a stage screen assignment, never alongside the per-screen hardware or
         // look settings.
         screen.remove("stageLayoutId");
         screen.remove("settingsExpanded");
@@ -225,8 +225,8 @@ pub struct ScreenConfigMutationResult {
 
 /// Apply one semantic screen configuration intent to a canonical screen map.
 ///
-/// Workspace scope planning lives in the Tauri host because the workspace may
-/// carry an override and stage assignments in separate persisted documents.
+/// Workspace scope planning lives in the caller because the screen map belongs
+/// to the workspace, together with the stage screen assignments.
 /// This helper owns the shared validation and normalization for each map.
 pub fn mutate_screen_config_value(
     current: &Value,
@@ -1609,8 +1609,8 @@ fn has_meaningful_value(value: Option<&Value>) -> bool {
     }
 }
 
-/// Merge legacy values only into missing/empty Tauri fields.  This function
-/// deliberately gives the current Tauri store precedence, including for false
+/// Merge legacy values only into missing/empty current fields.  This function
+/// deliberately gives the current settings precedence, including for false
 /// booleans and zero-valued numbers, because those are valid user choices.
 pub fn merge_missing_settings(existing: &Value, legacy: &Value) -> Option<Value> {
     if has_workspace_path(existing) {

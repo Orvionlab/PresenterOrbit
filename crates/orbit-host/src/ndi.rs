@@ -1,4 +1,4 @@
-//! Native NDI sender support for the Tauri host.
+//! Native NDI sender support.
 //!
 //! The NDI SDK is an optional runtime dependency.  We deliberately load the
 //! runtime at application start instead of linking against an SDK import
@@ -701,11 +701,11 @@ fn ndi_key_fill_pair_config(
     })
 }
 
-/// Native NDI service owned by the Tauri application state.
+/// Native NDI service owned by the application state.
 ///
 /// It provides the runtime/sender lifecycle and a native scene compositor. The
-/// compositor intentionally accepts the renderer's JSON output model, but it
-/// does not depend on WebView or desktop capture. It supports CSS colors and
+/// compositor intentionally accepts the interface's JSON output model, but it
+/// does not depend on desktop capture. It supports CSS colors and
 /// simple gradients, native raster/SVG media decoding, and shaped system-font
 /// text.
 /// This native framebuffer is the only NDI frame source on every supported
@@ -1365,7 +1365,7 @@ impl NdiService {
     /// NDI receivers expect a continuous video clock, even when the scene is
     /// static. `update_output_content` composes and sends immediately; this
     /// method reuses the already-composed pixel buffer at the configured frame
-    /// cadence. The Tauri host calls it from a lightweight ticker.
+    /// cadence. The host calls it from a lightweight ticker.
     pub fn tick(
         &mut self,
         now: Instant,

@@ -47,7 +47,7 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(3);
 const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
 const TICK: Duration = Duration::from_millis(100);
 
-/// Status and commands behind the protocol, so the handlers do not depend on Tauri.
+/// Status and commands behind the protocol, so the handlers do not depend on the host.
 pub(super) trait Backend: Send + Sync {
     /// Handles ordinary HTTP requests on the shared network listener.
     fn serve_http(&self, mut stream: TcpStream) {

@@ -645,11 +645,10 @@ pub(crate) use native_linked_text::{
     apply_capitalization, apply_line_transform, transform_text_runs,
 };
 
-/// Binary framing used by the raw WebView transport.
+/// Binary framing of a packed preview frame.
 ///
-/// The packet is intentionally self-describing so the renderer can reject a
-/// truncated, incorrectly-sized, or future-format frame before touching a
-/// canvas. The payload is tightly packed RGBA8 (not BGRA8, which is the
+/// The packet is intentionally self-describing so a reader can reject a
+/// truncated, incorrectly-sized, or future-format frame before using it. The payload is tightly packed RGBA8 (not BGRA8, which is the
 /// compositor's internal/NDI representation).
 pub const RAW_FRAME_HEADER_BYTES: usize = 24;
 const RAW_FRAME_MAGIC: &[u8; 4] = b"PORF";
@@ -923,7 +922,7 @@ impl NativeFrame {
         })
     }
 
-    /// Encode the BGRA framebuffer for transport to a Tauri WebView.
+    /// Encode the BGRA framebuffer as a PNG image.
     pub fn encode_png(&self) -> Result<Vec<u8>, String> {
         let mut rgba = self.pixels.clone();
         for pixel in rgba.as_chunks_mut::<4>().0 {
@@ -942,9 +941,8 @@ impl NativeFrame {
 
     /// Pack the frame as a header plus tightly packed RGBA8 pixels.
     ///
-    /// This avoids the per-frame PNG encode/decode work for WebView output.
-    /// The conversion is performed here because the compositor owns BGRA8
-    /// pixels for the NDI ABI while Canvas ImageData consumes RGBA8.
+    /// This avoids per-frame PNG encode/decode work. The compositor owns BGRA8
+    /// pixels for the NDI ABI, so the conversion to RGBA8 is performed here.
     pub fn encode_raw_rgba(&self) -> Result<Vec<u8>, String> {
         let width = u32::try_from(self.width)
             .map_err(|_| "Native frame width exceeds the raw transport limit.".to_string())?;
