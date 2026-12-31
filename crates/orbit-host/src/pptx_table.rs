@@ -4,7 +4,7 @@ use super::super::pptx_text::{Fallback, Frame, Source};
 use super::paint::{self, Paint};
 use super::shapes::{self, Look, Stroke};
 use super::{child, is, number, parse, Node, Origin, Rect, Walker, DEFAULT_TEXT_NAME, FARTHEST};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 
 /// The part of a table that a style applies to.
 struct Region<'n> {
@@ -253,12 +253,8 @@ impl<'a> Walker<'_, 'a> {
                 self.border(
                     name,
                     &rect,
-                    [
-                        at(&widths, first) - half_down(row, first),
-                        y,
-                        at(&widths, last) + half_down(row, last),
-                        y,
-                    ],
+                    [at(&widths, first), y, at(&widths, last), y],
+                    [half_down(row, first), half_down(row, last)],
                     line,
                 );
             }
@@ -273,12 +269,8 @@ impl<'a> Walker<'_, 'a> {
                 self.border(
                     name,
                     &rect,
-                    [
-                        x,
-                        at(&heights, first) - half_across(first, column),
-                        x,
-                        at(&heights, last) + half_across(last, column),
-                    ],
+                    [x, at(&heights, first), x, at(&heights, last)],
+                    [half_across(first, column), half_across(last, column)],
                     line,
                 );
             }
@@ -428,7 +420,15 @@ impl<'a> Walker<'_, 'a> {
         Some((color, width, shapes::dash(dash)))
     }
 
-    fn border(&mut self, name: &str, rect: &Rect, area: [f64; 4], line: &LineStyle) {
+    /// A line over `area` that is longer by `extra` at its start and end.
+    fn border(
+        &mut self,
+        name: &str,
+        rect: &Rect,
+        area: [f64; 4],
+        extra: [f64; 2],
+        line: &LineStyle,
+    ) {
         let (color, width, style) = line;
         let stroke = Stroke {
             color: color.clone(),
@@ -436,8 +436,37 @@ impl<'a> Walker<'_, 'a> {
             style,
             line: None,
         };
-        let mut layer = shapes::straight(name, &rect.part(area), &stroke);
-        layer["strokeCap"] = Value::from("flat");
+        let [left, top, right, bottom] = area;
+        let along = if top == bottom {
+            (1.0, 0.0)
+        } else {
+            (0.0, 1.0)
+        };
+        let extend = |rect: &Rect, [left, top, right, bottom]: [f64; 4]| {
+            rect.part([
+                left - extra[0] * along.0,
+                top - extra[0] * along.1,
+                right + extra[1] * along.0,
+                bottom + extra[1] * along.1,
+            ])
+        };
+        let mut layer = if rect.rotation == 0.0 {
+            // Cells lie on whole pixels. The ends keep their fraction, as the line widths do.
+            let mut line = rect.part(area);
+            let (x, y) = (line.x.round(), line.y.round());
+            line.w = (line.x + line.w).round() - x;
+            line.h = (line.y + line.h).round() - y;
+            (line.x, line.y) = (x, y);
+            let line = extend(&line, [0.0, 0.0, line.w, line.h]);
+            let mut layer = shapes::straight(name, &line, &stroke);
+            layer["bounds"] = json!({
+                "x": line.x, "y": line.y, "width": line.w.max(1.0), "height": line.h.max(1.0),
+            });
+            layer
+        } else {
+            shapes::straight(name, &extend(rect, [left, top, right, bottom]), &stroke)
+        };
+        layer["strokeCap"] = json!("flat");
         self.push(layer);
     }
 }

@@ -6650,7 +6650,32 @@ fn draw_shape_layer(
         rendered = true;
     }
 
-    if draw_layer_border(
+    if let Some(edges) = flat_line_edges(source, &geometry, [x, y, width, height]) {
+        let scale_x = output.width as f64 / slide.width;
+        let scale_y = output.height as f64 / slide.height;
+        let left = (edges[0] * scale_x).round() as isize;
+        let top = (edges[1] * scale_y).round() as isize;
+        paint_shape_css(
+            PixelSurface {
+                pixels: output.pixels,
+                width: output.width,
+                height: output.height,
+            },
+            ShapeBounds {
+                left,
+                top,
+                right: ((edges[2] * scale_x).round() as isize).max(left + 1),
+                bottom: ((edges[3] * scale_y).round() as isize).max(top + 1),
+            },
+            ShapeFill {
+                css: stroke_color(source),
+                opacity,
+                geometry: &ShapeGeometry::Rectangle,
+                feather_amount,
+            },
+        );
+        rendered = true;
+    } else if draw_layer_border(
         output,
         source,
         left,
@@ -6665,6 +6690,69 @@ fn draw_shape_layer(
         rendered = true;
     }
     rendered
+}
+
+/// The outer edges, in slide pixels, of a solid horizontal or vertical line with flat ends. Rounding
+/// these edges, instead of a middle and a width, lets the lines of a table meet at every scale.
+fn flat_line_edges(
+    layer: &serde_json::Map<String, Value>,
+    geometry: &ShapeGeometry,
+    [x, y, width, height]: [f64; 4],
+) -> Option<[f64; 4]> {
+    let ShapeGeometry::Path {
+        points,
+        closed: false,
+    } = geometry
+    else {
+        return None;
+    };
+    let [start, end] = points.as_slice() else {
+        return None;
+    };
+    let dashed = matches!(
+        layer.get("strokeStyle").and_then(Value::as_str),
+        Some("square" | "short" | "long")
+    );
+    if layer.get("strokeCap").and_then(Value::as_str) != Some("flat")
+        || layer.get("strokeEnabled").and_then(Value::as_bool) != Some(true)
+        || dashed
+    {
+        return None;
+    }
+    let half = leading_number(layer.get("stroke"))?.max(0.0) / 2.0;
+    let place = |(px, py): (f32, f32)| {
+        (
+            x + f64::from(px.clamp(0.0, 1.0)) * width,
+            y + f64::from(py.clamp(0.0, 1.0)) * height,
+        )
+    };
+    let (start, end) = (place(*start), place(*end));
+    if (start.1 - end.1).abs() < 0.01 {
+        let (left, right) = (start.0.min(end.0), start.0.max(end.0));
+        Some([left, start.1 - half, right, start.1 + half])
+    } else if (start.0 - end.0).abs() < 0.01 {
+        let (top, bottom) = (start.1.min(end.1), start.1.max(end.1));
+        Some([start.0 - half, top, start.0 + half, bottom])
+    } else {
+        None
+    }
+}
+
+fn stroke_color(layer: &serde_json::Map<String, Value>) -> &str {
+    layer
+        .get("stroke")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .split_whitespace()
+        .rev()
+        .find(|candidate| parse_color(candidate).is_some())
+        .or_else(|| {
+            layer
+                .get("strokeColor")
+                .and_then(Value::as_str)
+                .filter(|candidate| parse_color(candidate).is_some())
+        })
+        .unwrap_or("#ffffff")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -8069,29 +8157,17 @@ fn draw_layer_border(
     geometry: &ShapeGeometry,
     feather_amount: ShapeFeather,
 ) -> bool {
-    let Some(stroke_value) = layer
+    if layer
         .get("stroke")
         .and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty())
-    else {
-        return false;
-    };
-    if layer.get("strokeEnabled").and_then(Value::as_bool) == Some(false) {
+        .is_none_or(|value| value.trim().is_empty())
+        || layer.get("strokeEnabled").and_then(Value::as_bool) == Some(false)
+    {
         return false;
     }
     let source_width = leading_number(layer.get("stroke")).unwrap_or(1.0).max(0.0);
     let stroke_width = (source_width * scale).round().max(1.0) as isize;
-    let stroke_color = stroke_value
-        .split_whitespace()
-        .rev()
-        .find(|candidate| parse_color(candidate).is_some())
-        .or_else(|| {
-            layer
-                .get("strokeColor")
-                .and_then(Value::as_str)
-                .filter(|candidate| parse_color(candidate).is_some())
-        })
-        .unwrap_or("#ffffff");
+    let stroke_color = stroke_color(layer);
     if let ShapeGeometry::Path { points, closed } = geometry {
         paint_path_outline(
             output.pixels,
