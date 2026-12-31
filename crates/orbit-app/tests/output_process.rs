@@ -163,7 +163,10 @@ fn stand_in_controller() {
         .unwrap();
     assert_eq!(accepted["ok"], true);
     let endpoint = read_endpoint(&directory).unwrap().unwrap();
-    std::fs::write(&ready, format!("{} {}", std::process::id(), endpoint.pid)).unwrap();
+    // The parent reads the file as soon as it exists, so it may only appear complete.
+    let partial = ready.with_extension("partial");
+    std::fs::write(&partial, format!("{} {}", std::process::id(), endpoint.pid)).unwrap();
+    std::fs::rename(&partial, &ready).unwrap();
     // A stand-in that nobody kills ends itself, so it cannot linger after a failed test.
     std::thread::sleep(Duration::from_secs(180));
 }
