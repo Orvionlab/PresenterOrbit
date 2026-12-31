@@ -4,6 +4,7 @@
 //! literals it was made from, and drops the rest. Titles, file names and slide text therefore cannot leave the
 //! computer. Nothing is sent until the operator has answered the notice (`generalSettings.errorReports`).
 
+pub mod crashes;
 mod notice;
 mod outbox;
 
@@ -32,6 +33,7 @@ mod templates {
     include!(concat!(env!("OUT_DIR"), "/error-templates.rs"));
 }
 
+const ENVIRONMENT: &str = "production";
 const MAX_REPORTS: usize = 50;
 const MAX_BREADCRUMBS: usize = 30;
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
@@ -40,7 +42,9 @@ static REPORTER: OnceLock<Reporter> = OnceLock::new();
 
 struct Reporter {
     client: Client,
+    outbox: Arc<outbox::Outbox>,
     settings: PathBuf,
+    crashes: PathBuf,
     process: &'static str,
     state: Mutex<State>,
 }
@@ -56,6 +60,10 @@ fn dsn() -> Option<&'static str> {
     option_env!("PRESENTER_ORBIT_SENTRY_DSN")
         .map(str::trim)
         .filter(|dsn| !dsn.is_empty())
+}
+
+fn release(version: &str) -> String {
+    format!("presenter-orbit@{version}")
 }
 
 pub fn configured() -> bool {
@@ -74,26 +82,35 @@ pub fn install(data_directory: PathBuf, process: &'static str) {
         .and_then(|dsn| {
             outbox::Outbox::start(&dsn, folder, settings.clone()).map_err(|error| error.to_string())
         });
-    let outbox: Arc<dyn sentry::Transport> = match outbox {
+    let outbox = match outbox {
         Ok(outbox) => Arc::new(outbox),
         Err(error) => {
             eprintln!("[error-reports] {error}");
             return;
         }
     };
+    let transport: Arc<dyn sentry::Transport> = outbox.clone();
     // Without the SDK defaults, which read the environment and send the panic text.
     let options = ClientOptions::new()
         .dsn(dsn)
-        .release(concat!("presenter-orbit@", env!("CARGO_PKG_VERSION")))
-        .environment("production")
+        .release(release(env!("CARGO_PKG_VERSION")))
+        .environment(ENVIRONMENT)
         .default_integrations(false)
-        .transport(move |_: &ClientOptions| outbox.clone())
+        .transport(move |_: &ClientOptions| transport.clone())
         .add_integration(sentry::integrations::debug_images::DebugImagesIntegration::new())
         .add_integration(sentry::integrations::contexts::ContextIntegration::new())
         .before_send(|event| Some(without_computer_details(event)));
+    let crashes = crashes::folder(&data_directory);
+    if answer(&settings) == Some(false) {
+        if let Err(error) = crashes::delete_all(&crashes) {
+            eprintln!("[error-reports] {error}");
+        }
+    }
     let installed = REPORTER.set(Reporter {
         client: Client::with_options(options),
+        outbox,
         settings,
+        crashes: crashes.clone(),
         process,
         state: Mutex::default(),
     });
@@ -106,6 +123,10 @@ pub fn install(data_directory: PathBuf, process: &'static str) {
                 }
             }
         });
+        #[cfg(windows)]
+        if let Err(error) = crashes::install(crashes, process) {
+            eprintln!("[error-reports] {error}");
+        }
     }
 }
 

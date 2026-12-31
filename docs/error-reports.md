@@ -19,14 +19,22 @@ Each report is a file in `error-reports/<process>` in the application data folde
 
 `generalSettings.errorReports` is `null` until the operator answers the question at startup. Reports are sent only when it is `true`. Both processes read `settings.json` before they send, so a change in Settings > General applies at once.
 
+## Crash files (Windows)
+
+A crash in a graphics driver, NDI or other native code, and an interface that does not respond for ten seconds, leave a crash file (minidump) in `crash-reports` in the application data folder (`error_reports/crashes.rs`). A helper process (`--crash-monitor`) writes it, one for the interface and one for the output process. The helper ends with the process it guards. Only the first hang of a run is recorded, also when the interface recovers. At most five files wait.
+
+A crash file holds the stack memory of every thread, which can contain slide text, file names, the Windows user name and sign-in details. It is therefore never sent by itself: at the next start the app shows what the file holds and asks whether to send or delete it. The question does not appear while the app keeps running, for example when only the output process crashed. With error reports turned off no file is written, and the waiting files are deleted at the next start.
+
+After the operator agrees, the file goes through the same outbox as the other reports. Sentry reads the stack and drops the file, as long as **Store Minidumps As Attachments** stays off.
+
 ## What is not covered
 
-Crashes in drivers, FFmpeg or NDI, and hangs, leave no report. Neither does a startup that fails before the reporter is installed (missing Sample Content, a failed transfer of old application data), or one with an unreadable `settings.json`, since the consent is in that file.
+On macOS and Linux, crashes in native code and hangs leave no report. On Windows these leave none: a hang of the output process, and a crash that Windows ends at once without telling the process (fail fast). FFmpeg runs as a separate program, so its own crashes give no crash file either. No report comes from a startup that fails before the reporter is installed (missing Sample Content, a failed transfer of old application data), or one with an unreadable `settings.json`, since the consent is in that file.
 
 ## Setup
 
 1. Create a Sentry organization with data storage location **EU**, which cannot be changed later, and a project with platform Rust.
-2. In the project's security and privacy settings, turn on **Prevent Storing of IP Addresses**.
+2. In the project's security and privacy settings, turn on **Prevent Storing of IP Addresses**, and leave **Store Minidumps As Attachments** off.
 3. Set these in the GitHub environment `release`: the variables `PRESENTER_ORBIT_SENTRY_DSN`, `SENTRY_ORG` and `SENTRY_PROJECT`, and the secret `SENTRY_AUTH_TOKEN` (an organization token that may upload debug files).
 
 The release workflow builds the DSN into the executable, keeps the debug symbols out of the packages, and uploads them. Without the variable, releases send nothing.

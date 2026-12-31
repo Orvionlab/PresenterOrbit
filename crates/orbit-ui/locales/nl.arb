@@ -6240,7 +6240,7 @@
   "media.orbitContent.scatter": "Spreiding",
   "errorReports.title": "Foutrapporten",
   "errorReports.purpose": "Presenter Orbit kan een rapport naar Orvionlab sturen als er iets misgaat, zodat het probleem opgelost kan worden.",
-  "errorReports.contents": "Een rapport bevat de fout, de plek in de code, recente gebeurtenissen in de app, de appversie en het besturingssysteem. Het bevat geen presentaties, bestandsnamen of accountgegevens. Je kunt dit later wijzigen in Instellingen > Algemeen.",
+  "errorReports.contents": "Een rapport bevat de fout, de plek in de code, recente gebeurtenissen in de app, de appversie en het besturingssysteem. Het bevat geen presentaties, bestandsnamen of accountgegevens. Na een crash vraagt de app apart of het crashbestand verstuurd mag worden. Je kunt dit later wijzigen in Instellingen > Algemeen.",
   "errorReports.later": "Later vragen",
   "errorReports.off": "Niet versturen",
   "errorReports.on": "Rapporten versturen",
@@ -6248,5 +6248,14 @@
   "updates.recovery.title": "Presenter Orbit",
   "updates.recovery.check": "Presenter Orbit is de vorige keer niet goed gestart. Zoeken naar een update?",
   "updates.recovery.install": "Presenter Orbit is de vorige keer niet goed gestart. Versie {version} is beschikbaar en kan dit oplossen.\n\nNu installeren? Het downloaden kan enkele minuten duren en toont geen venster. Daarna sluiten de app en de uitvoer, en start de app opnieuw.",
-  "updates.recovery.failed": "De update kon niet worden geïnstalleerd: {error}\n\nPresenter Orbit probeert nu te starten."
+  "updates.recovery.failed": "De update kon niet worden geïnstalleerd: {error}\n\nPresenter Orbit probeert nu te starten.",
+  "crashReport.title": "Crashbestand versturen?",
+  "crashReport.app": "{time}: Presenter Orbit is onverwacht gestopt.",
+  "crashReport.output": "{time}: de uitvoer op de schermen is onverwacht gestopt.",
+  "crashReport.hang": "{time}: Presenter Orbit reageerde niet meer.",
+  "crashReport.purpose": "Met het crashbestand kan Orvionlab de oorzaak zoeken en oplossen.",
+  "crashReport.contents": "Dit wordt verstuurd ({size}): waar elk onderdeel van de app op dat moment mee bezig was, de geladen systeembestanden en drivers met hun mappen, en de versies van de app, Windows en de processor.",
+  "crashReport.private": "Het bestand bevat ook kleine delen van het geheugen van de app. Daar kan diatekst in staan, of bestandsnamen, je Windows-gebruikersnaam of andere gegevens die in gebruik waren, zoals inloggegevens.",
+  "crashReport.off": "Bestand verwijderen",
+  "crashReport.on": "Bestand versturen"
 }

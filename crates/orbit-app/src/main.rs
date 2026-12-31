@@ -276,6 +276,14 @@ fn main() {
         }
         return;
     }
+    #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some("--crash-monitor") {
+        if let Err(error) = error_reports::crashes::monitor(std::env::args().skip(2)) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     orbit_host::initialize_sample_content(
         std::env::current_exe()
             .map_err(|error| error.to_string())
@@ -382,6 +390,8 @@ fn main() {
         return;
     };
     application.run(move |cx: &mut App| {
+        #[cfg(windows)]
+        error_reports::crashes::watch_for_hangs(cx);
         foreground::stop_output_on_quit(cx, host.clone());
         if let Some(attempt) = &attempt {
             let quitting = attempt.clone();

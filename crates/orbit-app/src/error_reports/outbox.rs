@@ -9,7 +9,8 @@ use sentry::types::Dsn;
 use sentry::{Envelope, Transport};
 
 const RETRY_INTERVAL: Duration = Duration::from_secs(10 * 60);
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// A crash file of some megabytes must also pass a slow connection.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_WAITING: usize = 50;
 
 pub struct Outbox {
@@ -66,14 +67,19 @@ impl Outbox {
     }
 }
 
-impl Transport for Outbox {
+impl Outbox {
     /// Writes the file on the calling thread, because that thread may be about to end the process.
+    pub fn submit(&self, envelope: &Envelope) -> std::io::Result<()> {
+        self.save(envelope)?;
+        let _ = self.wake.send(None);
+        Ok(())
+    }
+}
+
+impl Transport for Outbox {
     fn send_envelope(&self, envelope: Envelope) {
-        match self.save(&envelope) {
-            Ok(()) => {
-                let _ = self.wake.send(None);
-            }
-            Err(error) => eprintln!("[error-reports] {error}"),
+        if let Err(error) = self.submit(&envelope) {
+            eprintln!("[error-reports] {error}");
         }
     }
 
