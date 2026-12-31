@@ -18,7 +18,15 @@ use crate::keys::{
 #[derive(Clone, Debug, PartialEq)]
 pub enum Item {
     Heading(String),
-    Command { id: String, label: String },
+    Command {
+        id: String,
+        label: String,
+    },
+    Macro {
+        id: String,
+        label: String,
+        hotkey: String,
+    },
 }
 
 /// The commands `updateKeyMapping` accepts: the defaults of `DEFAULT_KEY_MAPPINGS`.
@@ -48,11 +56,11 @@ pub fn items(macros: &Value, t: impl Fn(&str) -> String) -> Vec<Item> {
             label: t(&format!("theme.shapeCommand.{shape}")),
         });
     }
-    let macros = macros.as_array().cloned().unwrap_or_default();
-    if !macros.is_empty() {
-        items.push(Item::Heading("Macros".to_string()));
+    if let Some(macros) = macros.as_array().filter(|entries| !entries.is_empty()) {
+        items.push(Item::Heading(t("automation.macros.title")));
         for macro_ in macros {
-            items.push(Item::Command {
+            items.push(Item::Macro {
+                hotkey: macro_["hotkey"].as_str().unwrap_or("").to_string(),
                 id: format!("macro:{}", macro_["id"].as_str().unwrap_or("")),
                 label: macro_["title"].as_str().unwrap_or("").to_string(),
             });
@@ -90,13 +98,6 @@ impl SettingsView {
     ) -> AnyElement {
         let theme = *cx.theme();
         let t = *cx.global::<Translator>();
-        let focus = self
-            .shortcuts
-            .focus
-            .entry(command.to_string())
-            .or_insert_with(|| cx.focus_handle())
-            .clone();
-        let owner = command.to_string();
         let shown = if shortcut.is_empty() {
             t.t("settings.keys.none")
         } else {
@@ -117,8 +118,6 @@ impl SettingsView {
             .child(
                 div()
                     .id(SharedString::from(format!("shortcut-{command}")))
-                    .track_focus(&focus)
-                    .tab_stop(true)
                     .w(gpui::px(148.))
                     .flex_none()
                     .h(theme.metrics.control_height)
@@ -126,28 +125,39 @@ impl SettingsView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .bg(theme.colors.field_bg)
-                    .border_1()
-                    .border_color(theme.colors.border)
-                    .rounded(theme.metrics.radius_sm)
                     .text_color(if shortcut.is_empty() {
                         theme.colors.text_subtle
                     } else {
                         theme.colors.text_strong
                     })
                     .child(shown)
-                    .on_click(cx.listener({
-                        let focus = focus.clone();
-                        move |_, _, window, cx| window.focus(&focus, cx)
-                    }))
-                    .on_key_down(cx.listener(move |view, event: &KeyDownEvent, _, cx| {
-                        cx.stop_propagation();
-                        if matches!(event.keystroke.key.as_str(), "backspace" | "delete") {
-                            view.set_shortcut(&owner, "", cx);
-                        } else if let Some(shortcut) = shortcut_from_keystroke(&event.keystroke) {
-                            view.set_shortcut(&owner, &shortcut, cx);
-                        }
-                    })),
+                    .when(is_default_command(command), |field| {
+                        let focus = self
+                            .shortcuts
+                            .focus
+                            .entry(command.to_string())
+                            .or_insert_with(|| cx.focus_handle())
+                            .clone();
+                        let owner = command.to_string();
+                        field
+                            .track_focus(&focus)
+                            .tab_stop(true)
+                            .bg(theme.colors.field_bg)
+                            .border_1()
+                            .border_color(theme.colors.border)
+                            .rounded(theme.metrics.radius_sm)
+                            .on_click(cx.listener(move |_, _, window, cx| window.focus(&focus, cx)))
+                            .on_key_down(cx.listener(move |view, event: &KeyDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                if matches!(event.keystroke.key.as_str(), "backspace" | "delete") {
+                                    view.set_shortcut(&owner, "", cx);
+                                } else if let Some(shortcut) =
+                                    shortcut_from_keystroke(&event.keystroke)
+                                {
+                                    view.set_shortcut(&owner, &shortcut, cx);
+                                }
+                            }))
+                    }),
             )
             .into_any_element()
     }
@@ -170,9 +180,10 @@ impl SettingsView {
                     .child(label)
                     .into_any_element(),
                 Item::Command { id, label } => {
-                    let shortcut = mappings.shortcut(&id).unwrap_or("").to_string();
-                    self.shortcut_row(&id, &label, &shortcut, cx)
+                    let shortcut = mappings.shortcut(&id).unwrap_or("");
+                    self.shortcut_row(&id, &label, shortcut, cx)
                 }
+                Item::Macro { id, label, hotkey } => self.shortcut_row(&id, &label, &hotkey, cx),
             });
         }
         div()

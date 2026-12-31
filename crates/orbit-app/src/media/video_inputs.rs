@@ -45,7 +45,7 @@ fn ndi_valid(source: &Value) -> bool {
     })
 }
 
-/// `validateVideoInput`: the error is a translation key, as in React.
+/// Errors are either `videoInputs.*` translation keys or direct source validation messages.
 pub fn validate_video_input(input: &Value) -> Result<(), String> {
     let text = |key: &str| input[key].as_str().unwrap_or("").trim().to_string();
     if text("id").is_empty() || !input["title"].is_string() {

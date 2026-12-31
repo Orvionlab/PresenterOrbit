@@ -71,7 +71,7 @@ fn snapshot_thumbnail(packet: Vec<u8>) -> Result<Vec<u8>, String> {
 }
 
 impl VideoInputs {
-    /// `known`: an id that was already sent to save, or that the workspace has.
+    /// Checks the current workspace snapshot, excluding pending saves.
     fn known(&self, id: &str, cx: &gpui::App) -> bool {
         self.inputs(cx).iter().any(|input| input["id"] == id)
     }

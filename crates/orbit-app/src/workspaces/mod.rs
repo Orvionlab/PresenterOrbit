@@ -295,6 +295,17 @@ impl Workspaces {
         );
     }
 
+    fn report_open_failure(&self, error: &str, cx: &mut App) {
+        let message = format!(
+            "{}: {error}",
+            cx.global::<Translator>().t("window.openFailed")
+        );
+        self.runtime.status.update(cx, |status, cx| {
+            status.message = message;
+            cx.notify();
+        });
+    }
+
     /// `actions.manage`: opens the Manage Workspaces window.
     pub fn manage(&mut self, cx: &mut Context<Self>) {
         self.call(
@@ -303,12 +314,7 @@ impl Workspaces {
             cx,
             |this, result, cx| {
                 if let Err(error) = result {
-                    let t = *cx.global::<Translator>();
-                    let message = format!("{}: {error}", t.t("window.openFailed"));
-                    this.runtime.status.update(cx, |status, cx| {
-                        status.message = message;
-                        cx.notify();
-                    });
+                    this.report_open_failure(&error, cx);
                 }
             },
         );
@@ -321,7 +327,7 @@ impl Workspaces {
             cx,
             |this, result, cx| {
                 if let Err(error) = result {
-                    this.report("window.openFailed", &error, cx);
+                    this.report_open_failure(&error, cx);
                 }
             },
         );

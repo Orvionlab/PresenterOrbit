@@ -39,6 +39,7 @@ pub struct Services {
     pub import_section: ImportSection,
     pub update: Option<Value>,
     pub update_error: Option<String>,
+    update_poll_error: Option<String>,
     pub update_busy: bool,
     #[cfg_attr(test, allow(dead_code))]
     polling: bool,
@@ -123,8 +124,11 @@ impl SettingsView {
                 .await;
             view.update(cx, |view, cx| {
                 match status {
-                    Ok(status) => view.services.update = Some(status),
-                    Err(error) => view.services.update_error = Some(error),
+                    Ok(status) => {
+                        view.services.update = Some(status);
+                        view.services.update_poll_error = None;
+                    }
+                    Err(error) => view.services.update_poll_error = Some(error),
                 }
                 cx.notify();
             })
@@ -139,6 +143,7 @@ impl SettingsView {
         }
         self.services.update_busy = true;
         self.services.update_error = None;
+        self.services.update_poll_error = None;
         cx.notify();
         let method = if install {
             "installAppUpdate"
@@ -178,11 +183,16 @@ impl SettingsView {
             ),
             None => t.t("settings.updates.loading"),
         };
-        let error = self.services.update_error.clone().or_else(|| {
-            update
-                .as_ref()
-                .and_then(|update| update["error"].as_str().map(str::to_string))
-        });
+        let error = self
+            .services
+            .update_error
+            .clone()
+            .or_else(|| self.services.update_poll_error.clone())
+            .or_else(|| {
+                update
+                    .as_ref()
+                    .and_then(|update| update["error"].as_str().map(str::to_string))
+            });
         let mut panel = stack(cx)
             .id("settings-updates")
             .child(title(t.t("settings.updates.title"), cx));

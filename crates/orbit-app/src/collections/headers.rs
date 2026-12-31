@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use super::model::Entry;
 use crate::automation::{
     editors::timer_configuration_specs,
-    form::{ClockPeriod, Form, Kind as FieldKind},
+    form::{ClockPeriod, Form},
 };
 use crate::state::runtime::{Kind, Persist, Runtime};
 
@@ -254,65 +254,13 @@ impl Render for Editor {
         } else {
             None
         };
-        let period_owner = owner.clone();
         let configuration_fields = self.apply_configuration.then(|| {
             let form = &mut self.configuration;
             let clock = form.draft["type"] == "countdown-to-time";
             let elapsed = form.draft["type"] == "elapsed";
-            let period = ClockPeriod::from_timer(&form.draft);
             let specs = timer_configuration_specs(&form.draft, t);
-            let period_field = clock.then(|| {
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(Field::new(
-                        t.t("timer.clockPeriod"),
-                        div()
-                            .debug_selector(|| "playlist-header-config-period".into())
-                            .child(
-                                Select::new(
-                                    "playlist-header-clock-period",
-                                    vec![
-                                        SelectOption::new(ClockPeriod::Am, t.t("timer.period.am")),
-                                        SelectOption::new(ClockPeriod::Pm, t.t("timer.period.pm")),
-                                        SelectOption::new(
-                                            ClockPeriod::FullDay,
-                                            t.t("timer.period.fullDay"),
-                                        ),
-                                    ],
-                                    period,
-                                )
-                                .compact()
-                                .on_change(move |chosen, _, cx| {
-                                    period_owner
-                                        .update(cx, |editor, cx| {
-                                            let form = &mut editor.configuration;
-                                            if let Some(seconds) =
-                                                form.draft["targetTimeSeconds"].as_f64()
-                                            {
-                                                form.set(
-                                                    "targetTimeSeconds",
-                                                    json!(chosen.retarget(seconds)),
-                                                );
-                                            }
-                                            form.set(
-                                                "format.targetTimePeriod",
-                                                json!(chosen.key()),
-                                            );
-                                            form.refresh();
-                                            cx.notify();
-                                        })
-                                        .ok();
-                                }),
-                            ),
-                    ))
-                    .into_any_element()
-            });
             let mut fields = specs.into_iter().map(|mut spec| {
                 let path = spec.path.clone();
-                if path == "targetTimeSeconds" {
-                    spec.kind = FieldKind::ClockTime(period);
-                }
                 if path == "elapsedEndSeconds" {
                     spec.placeholder = Some(t.t("timer.noLimit"));
                 }
@@ -320,17 +268,29 @@ impl Render for Editor {
                     path.as_str(),
                     "targetTimeSeconds" | "elapsedStartSeconds" | "elapsedEndSeconds"
                 );
+                let field = form.field(
+                    "playlist-header-config",
+                    &spec,
+                    |editor: &mut Self| &mut editor.configuration,
+                    window,
+                    cx,
+                );
+                let field = if path == "format.targetTimePeriod" {
+                    Field::new(
+                        t.t("timer.clockPeriod"),
+                        div()
+                            .debug_selector(|| "playlist-header-config-period".into())
+                            .child(field),
+                    )
+                    .into_any_element()
+                } else {
+                    field
+                };
                 div()
                     .debug_selector(move || format!("playlist-header-config-{path}"))
                     .flex_1()
                     .min_w_0()
-                    .child(form.field(
-                        "playlist-header-config",
-                        &spec,
-                        |editor: &mut Self| &mut editor.configuration,
-                        window,
-                        cx,
-                    ))
+                    .child(field)
                     .into_any_element()
             });
             let kind = fields.next();
@@ -345,7 +305,7 @@ impl Render for Editor {
                         .when(clock || elapsed, |row| {
                             row.flex().gap(theme.metrics.space_sm)
                         })
-                        .children(fields.chain(period_field)),
+                        .children(fields),
                 )
                 .children(overrun)
         });
