@@ -211,16 +211,13 @@ SectionEnd
   DeleteRegKey SHCTX "Software\Classes\PresenterOrbit.${EXT}"
 !macroend
 
-; Lets OSC and remote control in on private and domain networks. Runs once, so a later choice of the user survives
-; updates. A dismissed Windows prompt leaves block rules, which win over an allow rule and are removed first.
+; Preserve user and administrator rules, including explicit blocks.
 Function AllowThroughFirewall
   nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall show rule name="${FIREWALLRULE}"'
   Pop $0
   ${If} $0 == "0"
     Return
   ${EndIf}
-  nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name=all dir=in program="$INSTDIR\${MAINBINARY}"'
-  Pop $0
   nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall add rule name="${FIREWALLRULE}" dir=in action=allow program="$INSTDIR\${MAINBINARY}" profile=private,domain'
   Pop $0
   ${If} $0 != "0"
@@ -324,7 +321,7 @@ Section "Uninstall"
   RMDir "$INSTDIR"
 
   ${If} $UpdateMode <> 1
-    nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name="${FIREWALLRULE}"'
+    nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name="${FIREWALLRULE}" dir=in program="$INSTDIR\${MAINBINARY}"'
     Pop $0
     Delete "$SMPROGRAMS\${PRODUCTNAME}.lnk"
     Delete "$DESKTOP\${PRODUCTNAME}.lnk"

@@ -2,11 +2,11 @@
 //   Windows (verified): NSIS installer + portable ZIP.
 //   macOS (written, untested): .app + .dmg.   Linux (written, untested): AppImage + .deb.
 // Usage: node scripts/package-gpui.mts --platform windows|macos|linux [--x64|--arm64] [--updater] [--os-signed]
-//          [--out <dir>] [--skip-build] [--makensis <path>]
+//          [--out <empty-dir>] [--skip-build] [--makensis <path>]
 // Without signing secrets in the environment the artifacts are unsigned, and the script says so.
 import { spawn } from "node:child_process";
 import { fileHash } from "./file-hash.mts";
-import { cp, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { cp, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -38,7 +38,11 @@ const architecture: Architecture = args.includes("--arm64")
       : "x64";
 const updater = args.includes("--updater");
 const skipBuild = args.includes("--skip-build");
-const outputRoot = resolve(option("--out") ?? join(projectRoot, "dist", "gpui"));
+const customOutput = option("--out");
+if (args.includes("--out") && (!customOutput?.trim() || customOutput.startsWith("--")))
+  throw new Error("--out requires a directory path.");
+const defaultOutput = join(projectRoot, "dist", "gpui");
+const outputRoot = resolve(customOutput ?? defaultOutput);
 const requireOsSigning = args.includes("--os-signed") || process.env.PRESENTER_ORBIT_REQUIRE_OS_SIGNING === "true";
 
 if (!platform || !["windows", "macos", "linux"].includes(platform))
@@ -103,8 +107,16 @@ const report: Record<string, unknown> = {
   artifacts: [] as unknown[],
 };
 
-await rm(outputRoot, { recursive: true, force: true });
-await mkdir(outputRoot, { recursive: true });
+if (customOutput !== undefined) {
+  await mkdir(outputRoot, { recursive: true });
+  if ((await readdir(outputRoot)).length) throw new Error(`Choose an empty directory for --out: ${outputRoot}`);
+} else {
+  await mkdir(join(projectRoot, "dist"), { recursive: true });
+  if (relative(projectRoot, await realpath(join(projectRoot, "dist"))) !== "dist")
+    throw new Error(`Refusing to clear redirected package directory: ${defaultOutput}`);
+  await rm(defaultOutput, { recursive: true, force: true });
+  await mkdir(defaultOutput);
+}
 if (!skipBuild) await cargoBuild();
 const binary = join(releaseDirectory, exeName);
 const bridge = join(releaseDirectory, platform === "windows" ? "orbit-mcp.exe" : "orbit-mcp");
