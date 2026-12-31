@@ -48,8 +48,8 @@ pub use gpui_base::Button as NativeButton;
 pub use menu::{ContextMenu, MenuEntry, MenuItem};
 pub use number::{step_number, NumberInput};
 pub use panels::{
-    list_row, list_row_without_hover, resize_handle, tree_row, Disclosure, EmptyState, PanelHeader,
-    RESIZE_HANDLE,
+    list_row, list_row_without_hover, resize_handle, separator, tree_row, Disclosure, EmptyState,
+    PanelHeader, RESIZE_HANDLE,
 };
 pub use popover::Popover;
 pub use rich_text::{RichText, RichTextEvent};

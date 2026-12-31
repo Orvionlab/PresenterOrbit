@@ -72,11 +72,7 @@ impl SlideCanvas {
                 })
                 .ok();
             });
-        let separator = || {
-            div()
-                .h(theme.metrics.space_2xs / 2.)
-                .bg(theme.colors.border_soft)
-        };
+        let separator = || orbit_ui::controls::separator(&theme);
         Some(
             div()
                 .flex()

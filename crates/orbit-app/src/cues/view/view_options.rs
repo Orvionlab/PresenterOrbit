@@ -130,14 +130,7 @@ impl CueView {
                     .disabled(disabled)
                     .on_change(move |value, _, cx| save(json!(value), cx))
             };
-        let separator = || {
-            div()
-                .flex_none()
-                .w_full()
-                .h(px(1.))
-                .my(theme.metrics.space_2xs)
-                .bg(theme.colors.menu_separator)
-        };
+        let separator = || orbit_ui::controls::separator(&theme).my(theme.metrics.space_2xs);
         let label = |key| div().min_w_0().flex_1().child(t.t(key));
         let row = || div().flex().items_center().gap(theme.metrics.space_sm);
         let thumbnail_label = if mode == Mode::Easy {

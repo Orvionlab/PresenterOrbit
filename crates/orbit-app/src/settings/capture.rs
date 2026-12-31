@@ -130,12 +130,7 @@ fn audio_bitrate(draft: &Value) -> u64 {
 }
 
 fn capture_separator(cx: &App) -> impl IntoElement {
-    let theme = cx.theme();
-    div()
-        .w_full()
-        .max_w(theme.metrics.control_height * 13.)
-        .border_b_1()
-        .border_color(theme.colors.border_soft)
+    orbit_ui::controls::separator(cx.theme()).max_w(cx.theme().metrics.control_height * 13.)
 }
 
 impl SettingsView {

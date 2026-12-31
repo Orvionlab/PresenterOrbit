@@ -687,6 +687,7 @@ impl ShowcaseView {
                             cx.notify();
                         })
                     })
+                    .child(orbit_ui::controls::separator(cx.theme()))
                     .child(EmptyState::new(t.t("status.workspace.none"))),
             )
             .child(orbit_ui::controls::resize_handle(

@@ -7,8 +7,8 @@ use crate::{media::video_loop::RETRIGGER, settings::rows::Choices};
 use gpui::{div, prelude::*, AnyElement, Context, SharedString, Window};
 use orbit_ui::{
     controls::{
-        ActionButton, ButtonVariant, EmptyState, Field, IconButton, MenuItem, PanelHeader, Select,
-        SelectOption,
+        separator, ActionButton, ButtonVariant, EmptyState, Field, IconButton, MenuItem,
+        PanelHeader, Select, SelectOption,
     },
     ActiveTheme, Translator,
 };
@@ -220,17 +220,17 @@ impl SlideCanvas {
                     self.root_document(cx)
                         .map(|root| self.background_field(Some(&root), cx)),
                 );
-                body = body.child(separator(cx));
+                body = body.child(separator(cx.theme()));
                 body = append!(&["presentation:size"], body);
                 let mut widgets = self.document_tab_widgets(window, cx).into_iter();
                 if let Some(transition) = widgets.next() {
-                    body = body.child(separator(cx)).child(transition);
+                    body = body.child(separator(cx.theme())).child(transition);
                 }
                 let display = self
                     .root_document(cx)
                     .is_some_and(|root| root["ccli"]["display"] != false);
                 let weak = cx.weak_entity();
-                body = body.child(separator(cx)).child(
+                body = body.child(separator(cx.theme())).child(
                     div()
                         .flex()
                         .items_center()
@@ -278,8 +278,8 @@ impl SlideCanvas {
                 }
             }
             "slide" => {
-                body = append!(&["slideEnabled"], body).child(separator(cx));
-                body = append!(&["slideShortcut"], body).child(separator(cx));
+                body = append!(&["slideEnabled"], body).child(separator(cx.theme()));
+                body = append!(&["slideShortcut"], body).child(separator(cx.theme()));
                 let label = fields
                     .iter()
                     .position(|field| field.key == "slideLabel")
@@ -357,14 +357,14 @@ impl SlideCanvas {
                             ),
                     );
                 }
-                body = body.child(separator(cx));
+                body = body.child(separator(cx.theme()));
                 body = body.child(self.background_field(None, cx));
                 if let Some(chart) = self.document_tab_widgets(window, cx).into_iter().next() {
-                    body = body.child(separator(cx)).child(chart);
+                    body = body.child(separator(cx.theme())).child(chart);
                 }
                 for kind in ["media", "video-input"] {
                     body = body
-                        .child(separator(cx))
+                        .child(separator(cx.theme()))
                         .child(self.document_action_section(kind, window, cx));
                 }
             }
@@ -1042,14 +1042,6 @@ impl SlideCanvas {
 /// Stretches a button over an equal share of its row.
 fn half_width(button: ActionButton) -> impl IntoElement {
     div().flex_1().min_w_0().flex().flex_col().child(button)
-}
-
-fn separator(cx: &gpui::App) -> impl IntoElement {
-    div()
-        .w_full()
-        .flex_none()
-        .h(gpui::px(1.))
-        .bg(cx.theme().colors.border)
 }
 
 fn patch_action(

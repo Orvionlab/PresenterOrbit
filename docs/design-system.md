@@ -89,6 +89,7 @@ Use `Select` for values and `ContextMenu` for commands. For multiple choices, `S
 | List row | `list_row`, or `list_row_without_hover` when only selection changes its background |
 | Scrollbar | `Scrollbar::vertical` or `Scrollbar::horizontal` as an overlay after the tracked content, with step arrows at the ends when the content overflows. `Scrollbar::scroll_on_drag` beside it scrolls a list whose rows can be dragged |
 | Draggable panel edge | `resize_handle` |
+| Line between groups of settings | `separator`; `border_strong` is darker than the panels and does not work as a line inside one |
 | Empty region | `EmptyState` |
 | Modal | `Dialog` (the only dialog skin), `BusyDialog` while waiting (`.page()` for centered full-page loading) |
 | Determinate progress | `ProgressBar` with an accessible label describing the current work |

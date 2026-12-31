@@ -2478,11 +2478,7 @@ impl SlideCanvas {
         let size = super::documents_ui::presentation_size(&self.slide, &self.slide);
         let size = Spec::new("size", Target::Slide, Kind::Choice(Vec::new()), json!(size))
             .named("theme.size");
-        let separator = || {
-            div()
-                .h(theme.metrics.space_2xs / 2.)
-                .bg(theme.colors.border_soft)
-        };
+        let separator = || orbit_ui::controls::separator(&theme);
         div()
             .id("canvas-layout-fields")
             .debug_selector(|| "canvas-layout-fields".into())

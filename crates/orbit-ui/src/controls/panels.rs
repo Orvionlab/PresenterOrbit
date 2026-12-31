@@ -352,3 +352,12 @@ pub fn tree_row(
                 }),
         )
 }
+
+/// A horizontal line between groups of settings.
+pub fn separator(theme: &crate::Theme) -> gpui::Div {
+    div()
+        .flex_none()
+        .w_full()
+        .h(gpui::px(1.))
+        .bg(theme.colors.menu_separator)
+}
