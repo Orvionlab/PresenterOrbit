@@ -1,5 +1,4 @@
-//! `RemoteSettingsPanel.tsx` and `use-remote-network-address.ts`. `updateRemoteSettings` merges the patch into the
-//! saved remote settings and saves; the host validates ports and passwords.
+//! The Remote panel. An edit is merged into the saved remote settings; the host validates ports and passwords.
 
 use gpui::{div, prelude::*, AnyElement, Context, Window};
 use orbit_ui::controls::{ActionButton, ButtonVariant, Disclosure, ToggleSwitch};

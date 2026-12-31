@@ -1,5 +1,5 @@
-//! The editor sidebar's slide thumbnails and object rows, with drag reordering (`ThemeSidebar.tsx`,
-//! `theme-object-reorder-utils.ts`) and the object context menu (`ThemeObjectContextMenu.tsx`).
+//! The editor sidebar's slide thumbnails and object rows, with drag reordering, and the object
+//! context menu.
 use super::{content_document::DocumentKind, editing, geometry, view::SlideCanvas};
 use crate::output::preview::{Frames, Preview, Source};
 use gpui::{

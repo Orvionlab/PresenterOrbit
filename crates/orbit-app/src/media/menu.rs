@@ -603,7 +603,7 @@ pub(crate) fn choice_submenu(
     }
 }
 
-/// Mirrors React's menu defaults: saved asset value, else the live value while this asset is on air, else the default.
+/// The menu defaults: saved asset value, else the live value while this asset is on air, else the default.
 pub(super) fn option_value(item: &Value, live: &Value, field: &str) -> String {
     let default = match field {
         "backgroundScale" => "fit",
@@ -613,7 +613,7 @@ pub(super) fn option_value(item: &Value, live: &Value, field: &str) -> String {
         _ => "hold",
     };
     let value = if field == "backgroundBehavior" {
-        // React only distinguishes "background"; any other saved value reads as foreground.
+        // Only "background" is distinguished; any other saved value reads as foreground.
         return if item[field] == "background" {
             "background"
         } else {

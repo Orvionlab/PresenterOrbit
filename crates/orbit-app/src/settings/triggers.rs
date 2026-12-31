@@ -1,4 +1,4 @@
-//! `TriggerBindingsPanelBridge.tsx` and `trigger-binding-controller.ts`. Bindings are one `triggerBindings`
+//! The trigger bindings panel. Bindings are one `triggerBindings`
 //! workspace section. A shortcut conflicts with another binding or a key mapping; a MIDI note conflicts with another
 //! binding's channel and pitch, an OSC address with the same address.
 

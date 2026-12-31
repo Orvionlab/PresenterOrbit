@@ -1,4 +1,4 @@
-//! `SettingsRows.tsx` and `settings-media.css`: the grouped rows of the Media, Import, Audio, Inputs, Video
+//! The grouped rows of the Media, Import, Audio, Inputs, Video
 //! and Integrations panels, and the header of a subpage.
 
 use std::{cell::Cell, rc::Rc};

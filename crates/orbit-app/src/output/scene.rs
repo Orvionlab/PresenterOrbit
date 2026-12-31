@@ -80,7 +80,7 @@ type NativePatches = Arc<Mutex<Vec<(u64, Map<String, Value>)>>>;
 
 impl Default for Output {
     fn default() -> Self {
-        // The cleared runtime state of `initial-state.ts`, independent of the selected authoring document.
+        // The cleared runtime state, independent of the selected authoring document.
         Self {
             settings: Arc::new(Value::Null),
             audience_look: None,
@@ -473,7 +473,7 @@ impl SceneInput {
         scene.insert("selectedAudio".into(), selected_audio);
         scene.insert("heldMedia".into(), held);
         // The host reads entry titles and arrangement names from `library` (the "Playlist Item" linked text
-        // with its arrangement). React sends only id and title, so there the name never reaches the host.
+        // with its arrangement).
         scene.insert(
             "library".into(),
             Value::Array(

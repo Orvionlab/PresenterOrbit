@@ -984,7 +984,7 @@ impl MediaBin {
             None => self.inspected_item(cx),
         };
         let Some(item) = item else {
-            // React keeps the inspector closed when the selected asset no longer exists.
+            // The inspector stays closed when the selected asset no longer exists.
             self.clear_macro_inspector();
             self.inspector_open = false;
             self.stop_video_inspection(cx);
@@ -1658,7 +1658,7 @@ fn this_status(this: &MediaBin, cx: &mut Context<MediaBin>, error: String) {
     });
 }
 
-/// React shows the title, else the name, else the id.
+/// The title, else the name, else the id.
 pub(super) fn inspector_title(item: &Value) -> String {
     ["title", "name", "id"]
         .iter()

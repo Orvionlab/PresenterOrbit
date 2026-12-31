@@ -3594,7 +3594,7 @@ impl CueView {
         }
         self.reflow_redo.clear();
     }
-    /// The Tauri editor saved 700 ms after the last keystroke, and so does this one.
+    /// Saves 700 ms after the last keystroke.
     fn reflow_changed(&mut self, cx: &mut Context<Self>) {
         let Some(form) = self
             .form
@@ -5564,7 +5564,7 @@ fn scroll_row_into_view(list: &ListState, row: usize) {
     }
 }
 
-// React's size slider runs from 2 to 8, opposite to the column count.
+// The size slider runs from 2 to 8, opposite to the column count.
 fn table_height(columns: usize) -> Pixels {
     px(72. + ((8 - columns) as f32 * (128. / 6.)).round())
 }

@@ -1,6 +1,4 @@
-//! Selection in the library tree, the playlist tree, and the document list: `collection-selection-utils.ts`,
-//! `collection-selection-controller.ts`, and the `library:selected`, `playlist:item-selected`, and item selection
-//! handlers of the library and playlist modules (no cue editor is open in this phase).
+//! Selection in the library tree, the playlist tree, and the document list.
 
 use super::model::{EntryKind, Playlist};
 use crate::state::slices::{Anchor, Content, Selected, Source, Ui};
