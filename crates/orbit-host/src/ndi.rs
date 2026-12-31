@@ -449,7 +449,6 @@ struct NdiOutput {
     composed: Option<NativeLayeredFrame>,
     timecode: i64,
     timestamp: i64,
-    pair_generation: Option<u64>,
     last_content: Value,
     next_frame_at: Instant,
     frames_sent: u64,
@@ -533,7 +532,6 @@ struct NdiKeyFillState {
     pair: NdiKeyFillPair,
     timecode: i64,
     next_frame_at: Instant,
-    generation: u64,
     fill_signal: Option<crate::key_fill::KeyFillSignal>,
     dynamic_media: bool,
     delay: crate::key_fill::PairDelay,
@@ -546,7 +544,6 @@ impl NdiKeyFillState {
             pair,
             timecode,
             next_frame_at: now,
-            generation: 0,
             fill_signal: Some(fill_signal),
             dynamic_media: false,
             delay: crate::key_fill::PairDelay::default(),
@@ -867,17 +864,15 @@ impl NdiService {
             }
         }
 
-        let paired_ids: HashSet<String> = self.key_fill_pair_members.keys().cloned().collect();
         for (screen_id, output) in &mut self.outputs {
             let was_pair_member = previous_pair_members.contains_key(screen_id);
-            let is_pair_member = paired_ids.contains(screen_id);
+            let is_pair_member = self.key_fill_pair_members.contains_key(screen_id);
             if reset_pair_members.contains(screen_id) || was_pair_member != is_pair_member {
                 output.last_content = json!({});
                 output.pixels = output.config.blank_pixels();
                 output.composed = None;
                 output.dynamic_media = false;
                 output.video_delay.clear();
-                output.pair_generation = None;
             }
             if is_pair_member {
                 output.video_delay.clear();
@@ -888,11 +883,10 @@ impl NdiService {
                 }
             }
         }
-        let configured_ids: Vec<String> = object.keys().cloned().collect();
         let stale: Vec<String> = self
             .outputs
             .keys()
-            .filter(|id| !configured_ids.iter().any(|candidate| candidate == *id))
+            .filter(|id| !object.contains_key(*id))
             .cloned()
             .collect();
         for screen_id in stale {
@@ -1011,7 +1005,6 @@ impl NdiService {
             sender,
             timecode: 0,
             timestamp: 0,
-            pair_generation: None,
             last_content: json!({}),
             next_frame_at: Instant::now(),
             frames_sent: 0,
@@ -1290,7 +1283,6 @@ impl NdiService {
         if state.fill_signal != Some(fill_signal) {
             return Err("Paired NDI frame clock has stale fill mode.".into());
         }
-        state.generation = state.generation.saturating_add(1);
         let interval = pair.frame_interval();
         let slot = frame_slot(state.next_frame_at, interval, now);
         let frames = state.delay.push(frames, pair.video_delay, interval, slot)?;
@@ -1305,7 +1297,6 @@ impl NdiService {
             pair,
             Some(frames),
             timecode,
-            state.generation,
             next_frame_at,
         )?;
         Ok(true)
@@ -1491,7 +1482,6 @@ impl NdiService {
         if state.pair != *pair || state.fill_signal != Some(fill_signal) {
             return Err("Paired NDI frame clock has stale screen configuration.".to_string());
         }
-        state.generation = state.generation.saturating_add(1);
         let timecode = next_timecode(source_timecode.max(key_timecode).max(state.timecode), 0);
         let interval = pair.frame_interval();
         let next_frame_at = frame_slot(state.next_frame_at, interval, now) + interval;
@@ -1503,7 +1493,6 @@ impl NdiService {
             pair,
             None,
             timecode,
-            state.generation,
             next_frame_at,
         )?;
         Ok(true)
@@ -1834,7 +1823,6 @@ fn send_key_fill_pair_with_runtime(
         crate::native_compositor::NativeFrame,
     )>,
     timecode: i64,
-    generation: u64,
     next_frame_at: Instant,
 ) -> Result<(), String> {
     if frames.as_ref().is_some_and(|(fill, key)| {
@@ -1870,7 +1858,6 @@ fn send_key_fill_pair_with_runtime(
         }
         output.timecode = timecode;
         output.timestamp = timecode;
-        output.pair_generation = Some(generation);
         output.next_frame_at = next_frame_at;
         send_frame_with_runtime(runtime, output)?;
     }

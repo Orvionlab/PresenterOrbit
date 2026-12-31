@@ -5027,7 +5027,12 @@ fn mutate_presentation_item(
                 return Ok(PresentationItemMutation::default());
             }
             let slides = presentation_item_slides(&next_item)?;
-            let slide_ids = presentation_slide_ids(&slides)?;
+            presentation_slide_ids(&slides)?;
+            let positions = slides
+                .iter()
+                .enumerate()
+                .filter_map(|(index, slide)| Some((slide["id"].as_str()?, index)))
+                .collect::<HashMap<_, _>>();
             let mut parsed_changes = Vec::with_capacity(changes.len());
             let mut change_ids = HashSet::with_capacity(changes.len());
             for change in changes {
@@ -5047,9 +5052,9 @@ fn mutate_presentation_item(
                     "slideId",
                     "Presentation slide content slide id is required.",
                 )?;
-                if !slide_ids.contains(slide_id) {
-                    return Err(format!("Presentation slide '{slide_id}' was not found."));
-                }
+                let index = *positions
+                    .get(slide_id)
+                    .ok_or_else(|| format!("Presentation slide '{slide_id}' was not found."))?;
                 if !change_ids.insert(slide_id.to_string()) {
                     return Err(format!(
                         "Presentation slide content change '{slide_id}' was provided more than once."
@@ -5060,18 +5065,12 @@ fn mutate_presentation_item(
                     "content",
                     "Presentation slide content must be a string.",
                 )?;
-                parsed_changes.push((slide_id.to_string(), content.to_string()));
+                parsed_changes.push((index, content.to_string()));
             }
 
             let mut next_slides = slides;
-            for (slide_id, content) in parsed_changes {
-                let slide = next_slides
-                    .iter_mut()
-                    .find(|slide| {
-                        slide.get("id").and_then(Value::as_str) == Some(slide_id.as_str())
-                    })
-                    .ok_or_else(|| format!("Presentation slide '{slide_id}' was not found."))?;
-                let slide_object = slide
+            for (index, content) in parsed_changes {
+                let slide_object = next_slides[index]
                     .as_object_mut()
                     .ok_or_else(|| "Presentation slides must be objects.".to_string())?;
                 let current_content = slide_object
@@ -12072,8 +12071,8 @@ fn file_url(path: &Path) -> Result<String, String> {
 }
 
 pub fn library_item_location(path: &Path, item_id: &str) -> Result<String, String> {
-    let document = read_workspace(path)?;
-    if array_field(&document, "library")?
+    if shared_workspace(path)?
+        .presentations()
         .iter()
         .any(|item| item["id"] == item_id)
     {

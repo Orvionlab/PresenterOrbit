@@ -661,10 +661,10 @@ fn index_records<'a>(
         "transitionPresets",
         "clearGroups",
     ] {
-        if initialized
-            && field != "mediaLibraries"
-            && snapshots(field).is_some_and(|snapshot| snapshot.same())
-        {
+        let snapshot = (field != "mediaLibraries")
+            .then(|| snapshots(field))
+            .flatten();
+        if initialized && snapshot.as_ref().is_some_and(Snapshot::same) {
             continue;
         }
         let values = match field {
@@ -674,7 +674,6 @@ fn index_records<'a>(
         }
         .as_array()
         .ok_or_else(|| format!("Workspace {field} must be an array."))?;
-        let snapshots = snapshots(field).filter(|_| field != "mediaLibraries");
         index_field(
             tx,
             field,
@@ -682,7 +681,7 @@ fn index_records<'a>(
             identities,
             initialized,
             document,
-            snapshots.as_ref(),
+            snapshot.as_ref(),
         )?;
     }
     Ok(())

@@ -7167,13 +7167,13 @@ fn apply_runtime_screen_config(app: &Host, state: &AppState, value: &Value) -> R
         .map_err(|_| "Native key/fill state is unavailable.")?
         .reconcile_config(&physical_config)?;
     let mut snapshot_state = lock_output_snapshot_state(&state.output_snapshot)?;
-    let current_content = state
-        .output_content
-        .lock()
-        .map_err(|_| "Output state is unavailable.".to_string())?
-        .clone();
     let physical = state.output_role == OutputRole::Full;
     if physical {
+        let current_content = state
+            .output_content
+            .lock()
+            .map_err(|_| "Output state is unavailable.".to_string())?
+            .clone();
         let mut ndi = state
             .ndi
             .lock()

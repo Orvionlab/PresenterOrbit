@@ -296,7 +296,7 @@ fn authored_build_step(build: &Value) -> Option<u64> {
         })
 }
 
-fn ordered_builds(slide: &Value) -> Vec<(String, &Value, String)> {
+pub(super) fn ordered_builds(slide: &Value) -> Vec<(String, &Value, String)> {
     let mut builds = Vec::new();
     for (index, layer) in slide["layers"].as_array().into_iter().flatten().enumerate() {
         let Some(id) = layer["id"].as_str().filter(|id| !id.is_empty()) else {
@@ -339,9 +339,9 @@ pub(super) fn order(slide: &Value) -> Vec<String> {
         .collect()
 }
 
-pub(super) fn grouped_layer(slide: &Value, layer: &Value) -> Value {
+/// `ordered` is the result of [`ordered_builds`] for the slide of `layer`.
+pub(super) fn grouped_layer(ordered: &[(String, &Value, String)], layer: &Value) -> Value {
     let mut value = layer.clone();
-    let ordered = ordered_builds(slide);
     let follower = |id: &str, build: &Value| {
         authored_build_step(build).is_some_and(|step| {
             step > 0

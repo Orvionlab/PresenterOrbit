@@ -12,7 +12,7 @@ const EFFECT_VIDEO_SIZE: (u32, u32) = (1920, 1080);
 const EFFECT_PHOTO_SIDE: u32 = 3840;
 
 pub fn source(workspace_path: &Path, media_id: &str) -> Result<PathBuf, String> {
-    let workspace = crate::workspace::read_workspace(workspace_path)?;
+    let workspace = crate::workspace::shared_workspace(workspace_path)?;
     let item = workspace["media"]
         .as_array()
         .and_then(|items| {
@@ -21,6 +21,10 @@ pub fn source(workspace_path: &Path, media_id: &str) -> Result<PathBuf, String> 
                 .find(|item| item["id"].as_str() == Some(media_id))
         })
         .ok_or("Video asset was not found.")?;
+    video_path(workspace_path, item)
+}
+
+fn video_path(workspace_path: &Path, item: &Value) -> Result<PathBuf, String> {
     if item["type"] != "video" {
         return Err("Thumbnail extraction requires a video asset.".into());
     }
@@ -276,9 +280,6 @@ pub fn store(
     expected_source: &Path,
     frame: Option<(&[u8], f64)>,
 ) -> Result<Value, String> {
-    if source(workspace_path, media_id)? != expected_source {
-        return Err("Video source changed during thumbnail extraction.".into());
-    }
     let mut workspace = crate::workspace::read_media_value(workspace_path)?;
     let media = workspace["media"]
         .as_array_mut()
@@ -287,6 +288,9 @@ pub fn store(
         .iter_mut()
         .find(|item| item["id"].as_str() == Some(media_id))
         .ok_or("Video asset was not found.")?;
+    if video_path(workspace_path, item)? != expected_source {
+        return Err("Video source changed during thumbnail extraction.".into());
+    }
     let object = item
         .as_object_mut()
         .ok_or("Media asset must be an object.")?;

@@ -1919,11 +1919,12 @@ pub(super) fn slide_elements(
                 .unwrap_or(order.len())
         });
     }
+    let builds = layer_build_export::ordered_builds(slide);
     let mut elements = ordered
         .into_iter()
         .rev()
         .map(|layer| {
-            let grouped_layer = layer_build_export::grouped_layer(slide, layer);
+            let grouped_layer = layer_build_export::grouped_layer(&builds, layer);
             let layer = &grouped_layer;
             let primary = primary_layer_id.is_some_and(|id| layer["id"].as_str() == Some(id));
             if primary && is_plain_primary(layer, width, height) {
