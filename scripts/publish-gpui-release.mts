@@ -196,7 +196,6 @@ for (const target of Object.keys(targets) as (keyof typeof targets)[]) {
     }
   }
   feeds.push({
-    target,
     manifest,
     manifestKey,
     manifestUrl,

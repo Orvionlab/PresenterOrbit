@@ -370,7 +370,6 @@ async function record(path: string) {
   });
 }
 
-/** Runs a command with inherited output. */
 async function run(
   command: string,
   commandArgs: string[],

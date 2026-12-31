@@ -15,7 +15,7 @@ Goal: the same behavior with theme values, shared primitives, and the layout rul
 4. **Primitives**: swap hand-built tabs, segmented groups, collapsibles, headers, empty states, checkboxes, and dialogs to `orbit_ui::controls`. If a primitive lacks a needed option, extend the primitive in `orbit-ui` rather than restyling it in the feature.
 5. **Decoration**: remove cards in panels, decorative shadows, gradients, glows, pills, uppercase labels, and subtitles. Unify header heights and selection/live colors.
 6. **Tests**: update only tests that assert on changed structure, and keep their behavioral intent. Never weaken an assertion to pass.
-7. **Verify**: run `npm run check` and `cargo test -p orbit-app -p orbit-ui -- --skip ten_thousand`. If the screen depends on output, media, or hardware, say that manual verification in the running app is still needed.
+7. **Verify**: run `npm run check` and `npm run test:e2e`. If the screen depends on output, media, or hardware, say that manual verification in the running app is still needed.
 
 ## Rules
 
