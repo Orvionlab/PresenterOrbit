@@ -168,7 +168,8 @@ pub use output_playback::{
 };
 mod output_scene;
 pub use output_scene::{
-    image_appearance, resolve_stage_layout, slide_media_asset, store_slide_media,
+    connect_slide_media, image_appearance, resolve_stage_layout, slide_media_asset,
+    store_slide_media,
 };
 
 pub mod mcp_actions;

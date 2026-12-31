@@ -1816,17 +1816,8 @@ impl CueView {
             slide_menu::missing_media(&self.runtime.content.read(cx).workspace, &cue);
         let badge = cue_badge(index, t);
         let label = if first_in_group { label } else { String::new() };
-        let mut footer = Some(
-            cue_footer(&cue, index, &group, label, color, table, cx)
-                .when(media_layers[1], |el| {
-                    el.child(badge(
-                        "cue-media-foreground",
-                        "media.behavior.foreground",
-                        orbit_ui::icons::media_layer_icon(true, &theme).into_any_element(),
-                    ))
-                })
-                .into_any_element(),
-        );
+        let mut footer =
+            Some(cue_footer(&cue, index, &group, label, color, table, cx).into_any_element());
         // Only a grid tile takes the proportions of its slide; the other views have fixed cells.
         let ratio = if text_view || table {
             16. / 9.
@@ -2168,8 +2159,7 @@ impl CueView {
             .when(
                 !shortcut.is_empty()
                     || timer.is_some()
-                    || media_layers[0]
-                    || media_layers[2]
+                    || media_layers.contains(&true)
                     || media_missing,
                 |el| {
                     el.child(
@@ -2217,6 +2207,14 @@ impl CueView {
                                     "cue-media-background",
                                     "media.behavior.background",
                                     orbit_ui::icons::media_layer_icon(false, &theme)
+                                        .into_any_element(),
+                                ))
+                            })
+                            .when(media_layers[1], |row| {
+                                row.child(badge(
+                                    "cue-media-foreground",
+                                    "media.behavior.foreground",
+                                    orbit_ui::icons::media_layer_icon(true, &theme)
                                         .into_any_element(),
                                 ))
                             })

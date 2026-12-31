@@ -217,12 +217,8 @@ impl SlideMedia {
             if let Some(actions) = slide["actions"].as_array_mut() {
                 actions.retain(|action| action["id"] != *id);
             }
-        } else if let Some(slide) = slide.as_object_mut() {
-            slide.remove("mediaBackgroundId");
-            slide.remove("mediaBackgroundOnly");
-            slide.remove("mediaBackgroundBehavior");
-            slide.remove("mediaBackgroundScale");
-            slide.remove("mediaBackgroundSettings");
+        } else {
+            orbit_host::connect_slide_media(slide, std::slice::from_ref(&self.asset), None);
         }
     }
 

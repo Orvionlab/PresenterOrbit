@@ -452,9 +452,21 @@ pub fn store(source: &Value, edited: &Value, theme: Option<&Value>) -> Result<Va
                 .ok_or("The edited slide must be an object.")?
                 .clone(),
         );
-    if edited.get("contentRuns").is_none() {
-        if let Some(result) = result.as_object_mut() {
-            result.remove("contentRuns");
+    if let Some(result) = result.as_object_mut() {
+        for key in [
+            "contentRuns",
+            "label",
+            "labelColor",
+            "mediaBackgroundId",
+            "mediaBackgroundLabel",
+            "mediaBackgroundOnly",
+            "mediaBackgroundBehavior",
+            "mediaBackgroundScale",
+            "mediaBackgroundSettings",
+        ] {
+            if edited.get(key).is_none() {
+                result.remove(key);
+            }
         }
     }
     result["themeLayerOverrides"] = Value::Object(overrides);

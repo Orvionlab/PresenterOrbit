@@ -2128,6 +2128,52 @@ pub fn store_slide_media(slide: &mut Value, asset: &Value) {
     }
 }
 
+/// Replaces the media connected to the slide, or removes it. The label follows the media name, unless the slide has
+/// a label of its own.
+pub fn connect_slide_media(slide: &mut Value, media: &[Value], asset: Option<&Value>) {
+    let own_label = slide["label"].as_str().is_some_and(|label| {
+        !label.is_empty()
+            && slide["mediaBackgroundLabel"] != label
+            && !media.iter().any(|asset| {
+                asset["title"] == label
+                    && asset["id"]
+                        .as_str()
+                        .is_some_and(|id| slide_connects_media(slide, id, media))
+            })
+    });
+    if let Some(asset) = asset {
+        store_slide_media(slide, asset);
+    }
+    let Some(slide) = slide.as_object_mut() else {
+        return;
+    };
+    if asset.is_none() {
+        for key in [
+            "mediaBackgroundId",
+            "mediaBackgroundOnly",
+            "mediaBackgroundBehavior",
+            "mediaBackgroundScale",
+            "mediaBackgroundSettings",
+        ] {
+            slide.remove(key);
+        }
+    }
+    // Remembers the name it wrote, so the label still follows after the media is renamed.
+    slide.remove("mediaBackgroundLabel");
+    if own_label {
+        return;
+    }
+    slide.remove("label");
+    slide.remove("labelColor");
+    if let Some(title) = asset
+        .and_then(|asset| asset["title"].as_str())
+        .filter(|title| !title.is_empty())
+    {
+        slide.insert("label".into(), json!(title));
+        slide.insert("mediaBackgroundLabel".into(), json!(title));
+    }
+}
+
 /// The library asset with the settings the slide owns in place of its own.
 pub fn slide_media_asset<'a>(slide: &Value, asset: &'a Value) -> Cow<'a, Value> {
     let mut asset = Cow::Borrowed(asset);

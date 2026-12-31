@@ -14,6 +14,9 @@ use orbit_ui::{
 };
 use serde_json::{json, Value};
 
+/// Stands in for the action ID of the media that is connected to the slide itself.
+const SLIDE_MEDIA: &str = "slide-media";
+
 pub(super) struct PendingMedia {
     pub asset: Value,
     navigation: u64,
@@ -35,6 +38,7 @@ impl SlideCanvas {
             "media",
             pending.action.as_deref(),
             pending.asset["id"].as_str(),
+            std::slice::from_ref(&pending.asset),
         )
         .ok()
     }
@@ -363,7 +367,7 @@ impl SlideCanvas {
                 if let Some(chart) = self.document_tab_widgets(window, cx).into_iter().next() {
                     body = body.child(separator(cx)).child(chart);
                 }
-                for kind in ["media", "video-input"] {
+                for kind in ["video-input", "media"] {
                     body = body
                         .child(separator(cx))
                         .child(self.document_action_section(kind, window, cx));
@@ -533,11 +537,25 @@ impl SlideCanvas {
         let disabled = self.document_controls_disabled() || self.editor.picking_media_file;
         let mut section = div().flex().flex_col().gap(theme.metrics.space_xs);
         let preview = media.then(|| self.media_preview_slide()).flatten();
-        let actions = preview.as_ref().unwrap_or(&self.slide)["actions"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|a| a["type"] == kind);
+        let slide = preview.as_ref().unwrap_or(&self.slide);
+        let connected = slide["mediaBackgroundId"]
+            .as_str()
+            .filter(|id| media && !id.is_empty())
+            .map(|id| {
+                let behavior = if slide["mediaBackgroundOnly"] == true {
+                    json!("background")
+                } else {
+                    slide["mediaBackgroundBehavior"].clone()
+                };
+                json!({"id":SLIDE_MEDIA,"targetId":id,"details":{"backgroundBehavior":behavior}})
+            });
+        let actions = connected.iter().chain(
+            slide["actions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|a| a["type"] == kind),
+        );
         let pending = self.editor.action_picker == kind;
         let action_row = || {
             div()
@@ -613,6 +631,7 @@ impl SlideCanvas {
                     .unwrap_or(target)
                     .to_owned();
                 let inspect = asset.and_then(|a| a["id"].as_str()).map(str::to_owned);
+                let inspect_slide = id.as_deref() == Some(SLIDE_MEDIA);
                 let choose = id.clone();
                 let glyph = if asset.is_some_and(|a| a["type"] == "video") {
                     "video"
@@ -659,8 +678,13 @@ impl SlideCanvas {
                                 .compact()
                                 .disabled(disabled || inspect.is_none())
                                 .on_click(cx.listener(
-                                    move |_, _, _, cx| {
-                                        if let Some(id) = &inspect {
+                                    move |view, _, _, cx| {
+                                        if inspect_slide {
+                                            cx.emit(CanvasEvent::InspectSlideMedia {
+                                                item: view.theme_id.clone(),
+                                                slide: view.slide_id.clone(),
+                                            })
+                                        } else if let Some(id) = &inspect {
                                             cx.emit(CanvasEvent::InspectMedia(id.clone()))
                                         }
                                     },
@@ -818,6 +842,12 @@ impl SlideCanvas {
         cx: &mut Context<Self>,
     ) {
         let mut slide = (*self.slide).clone();
+        if id == Some(SLIDE_MEDIA) {
+            slide["mediaBackgroundOnly"] = json!(value == "background");
+            slide["mediaBackgroundBehavior"] = value;
+            self.save_inspector_slide(slide, cx);
+            return;
+        }
         if let Some(action) = slide["actions"]
             .as_array_mut()
             .into_iter()
@@ -867,7 +897,11 @@ impl SlideCanvas {
                 return;
             }
         }
-        match patch_action(&self.slide, kind, id, target) {
+        let library = self.runtime.content.read(cx).workspace["media"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice);
+        let patched = patch_action(&self.slide, kind, id, target, library);
+        match patched {
             Ok(slide) => {
                 self.editor.action_picker.clear();
                 if self.kind == DocumentKind::Theme {
@@ -960,11 +994,24 @@ fn patch_action(
     kind: &str,
     id: Option<&str>,
     target: Option<&str>,
+    library: &[Value],
 ) -> Result<Value, String> {
     if !matches!(kind, "media" | "video-input") {
         return Err("Unsupported inline action type.".into());
     }
     let mut slide = slide.clone();
+    if id == Some(SLIDE_MEDIA) {
+        let asset = target
+            .map(|target| {
+                library
+                    .iter()
+                    .find(|asset| asset["id"] == target)
+                    .ok_or("The selected media was removed.")
+            })
+            .transpose()?;
+        orbit_host::connect_slide_media(&mut slide, library, asset);
+        return Ok(slide);
+    }
     if slide.get("actions").is_none() {
         slide["actions"] = json!([]);
     }

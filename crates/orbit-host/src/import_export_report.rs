@@ -152,6 +152,7 @@ fn slide_losses(
                     | "notesRuns"
                     | "notesTextStyle"
                     | "mediaBackgroundId"
+                    | "mediaBackgroundLabel"
                     | "mediaBackgroundOnly"
                     | "mediaBackgroundBehavior"
                     | "mediaBackgroundScale"

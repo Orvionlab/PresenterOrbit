@@ -558,6 +558,11 @@ impl AppView {
                         .update(cx, |media, cx| media.open_inspector(id, cx));
                     return;
                 }
+                if let crate::canvas::CanvasEvent::InspectSlideMedia { item, slide } = event {
+                    view.media
+                        .update(cx, |media, cx| media.open_slide_inspector(item, slide, cx));
+                    return;
+                }
                 if let crate::canvas::CanvasEvent::SlideActions { item, slide } = event {
                     view.open_slide_authoring(
                         item.clone(),

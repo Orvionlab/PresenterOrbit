@@ -5389,6 +5389,10 @@ pub(crate) fn apply_presentation_media_edit(
                     return Err("Presentation slide backgroundOnly must be a boolean.".into())
                 }
             };
+            let library = document
+                .get("media")
+                .and_then(Value::as_array)
+                .ok_or("Workspace media must be an array.")?;
             let media = match operation.get("mediaId") {
                 Some(Value::Null) => None,
                 None => {
@@ -5398,12 +5402,7 @@ pub(crate) fn apply_presentation_media_edit(
                     )
                 }
                 Some(Value::String(value)) if !value.trim().is_empty() => {
-                    let media_id = value.trim();
-                    let media = document
-                        .get("media")
-                        .and_then(Value::as_array)
-                        .ok_or("Workspace media must be an array.")?;
-                    Some(find_visual_media(media, media_id)?)
+                    Some(find_visual_media(library, value.trim())?)
                 }
                 Some(_) => {
                     return Err(
@@ -5417,21 +5416,13 @@ pub(crate) fn apply_presentation_media_edit(
             let slide = slides
                 .get_mut(slide_index)
                 .ok_or_else(|| "Presentation slide was not found.".to_string())?;
-            if let Some(media) = media.filter(|media| slide["mediaBackgroundId"] != media["id"]) {
-                crate::output_scene::store_slide_media(slide, media);
-            }
+            crate::output_scene::connect_slide_media(slide, library, media);
             if media.is_some() {
                 remove_visual_media_actions(document, slide);
             }
             let slide_object = slide
                 .as_object_mut()
                 .ok_or_else(|| "Presentation slides must be objects.".to_string())?;
-            if media.is_none() {
-                slide_object.remove("mediaBackgroundId");
-                slide_object.remove("mediaBackgroundBehavior");
-                slide_object.remove("mediaBackgroundScale");
-                slide_object.remove("mediaBackgroundSettings");
-            }
             if background_only && slide_object.contains_key("mediaBackgroundId") {
                 slide_object.insert("mediaBackgroundOnly".to_string(), json!(true));
             } else {
@@ -5517,7 +5508,7 @@ pub(crate) fn apply_presentation_media_edit(
                     None => next_presentation_slide_id(&slides, "media")?,
                 };
                 let mut slide = json!({ "id": &new_id, "content": "" });
-                crate::output_scene::store_slide_media(&mut slide, asset);
+                crate::output_scene::connect_slide_media(&mut slide, media, Some(asset));
                 if let Some(group) = &group {
                     slide["groupId"] = json!(group);
                 }
