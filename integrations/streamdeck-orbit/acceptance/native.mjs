@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { launchPlugin } from "../test/host.mjs";
+import { launchPlugin } from "./host.mjs";
 import clientModule from "../../companion-orbit/src/client.js";
 import targetModule from "../../companion-orbit/src/targets.js";
 
@@ -23,7 +23,7 @@ const client = new clientModule.OrbitClient(
   () => {},
 );
 const initial = await client.refresh();
-if (!/[\\/]\.tmp[\\/]ctl14[\\/]workspace[\\/]workspace\.json$/i.test(initial.workspacePath))
+if (!/[\\/]\.tmp[\\/]ctl14[\\/]data[\\/]Workspaces[\\/][^\\/]+[\\/]workspace\.sqlite3$/i.test(initial.workspacePath))
   throw new Error("This runner requires the synthetic CTL-14 fixture workspace.");
 const host = await launchPlugin(args.node);
 const checks = [];

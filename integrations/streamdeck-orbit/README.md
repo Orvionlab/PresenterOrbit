@@ -58,7 +58,7 @@ Packaging includes GPL-3.0-only licensing and bundled dependency notices.
 There are no automated behavior tests. Check targeting, feedback and the
 property inspector by hand in the installed Stream Deck app.
 
-For a real Orbit smoke test, use the isolated app/fixture setup in the
+For a real Orbit smoke test, build the plugin and follow steps 1 and 2 of the
 [Companion acceptance instructions](../companion-orbit/README.md#installed-host-acceptance),
 then run:
 
@@ -66,10 +66,11 @@ then run:
 node integrations/streamdeck-orbit/acceptance/native.mjs --orbit=http://127.0.0.1:5194 --password-file=.tmp/ctl14/password.txt
 ```
 
-The runner accepts only loopback and the synthetic `.tmp/ctl14/workspace`.
+The runner accepts only loopback and the synthetic `.tmp/ctl14/data`. It plays the
+Stream Deck host itself, so the Stream Deck app is not involved.
 SDK key events operate real native cues/timers and await queued macro results.
 Authentication failure/recovery is tested. It does not modify Stream Deck
-profiles. Stop the disposable Orbit and renderer processes afterwards.
+profiles. Stop the disposable Orbit afterwards.
 The native runner also accepts `--node=PATH` to select that runtime explicitly.
 
 Source reuses the CTL-14 client/catalog helpers at build time; the installer

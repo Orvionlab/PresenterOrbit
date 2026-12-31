@@ -26,10 +26,15 @@ Modules page, then add a Presenter Orbit connection. The built directory
 The first release is verified with Companion **5.0.7**, module-base **2.1.3**
 and the Node 26 runtime on Windows. See [operator help](companion/HELP.md).
 
+`engines` in `package.json` names the Node version that Companion runs the module
+with. Bitfocus's build tools (`@companion-module/tools`) officially support only
+Node 22.18 and later 22.x releases, so npm warns about them on Node 26. The
+package still builds on Node 26 (checked with 26.5.1).
+
 ## Installed-host acceptance
 
 The optional acceptance runner operates only on loopback endpoints, a connection
-named `Orbit_Test` and a workspace under `.tmp/ctl14/workspace`. It imports four
+named `Orbit_Test` and the synthetic data folder `.tmp/ctl14/data`. It imports four
 virtual buttons into the disposable Companion configuration. It checks actual
 cue/navigation, native timer state, the rendered timer button's feedback color,
 queued macro completion, incorrect credentials and automatic network recovery.
@@ -37,27 +42,34 @@ It uses a local forwarding proxy to inject a network outage; it never retries
 command submissions. The runner restores the connection to its direct Orbit
 endpoint when it finishes.
 
-Run `node integrations/companion-orbit/acceptance/create-fixture.cjs` from the
-repository root to generate the synthetic workspace and password file. Use a
-separate Orbit test identity (`com.presenterorbit.companion-smoke`) and seed its
-own settings with this workspace before launching, so legacy preferences cannot
-select an unrelated workspace. Build the test identity by setting `TAURI_CONFIG`
-to `{"identifier":"com.presenterorbit.companion-smoke"}` for the Cargo build.
-Launch its WebView against the local renderer server on port 5173. Optional
-bridge setup uses `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=5192`
-and `node integrations/companion-orbit/acceptance/evaluate-webview.cjs .tmp/ctl14/setup-webview.js`.
-Restart the test application after initial fixture setup so renderer and native
-catalogs start from the same persisted workspace. Remote uses port 5194.
+1. Build Orbit and create the fixture from the repository root. The script starts
+   Orbit once on the private data folder so that Orbit creates its own workspace,
+   stops it, and adds a library, a timer and a macro. It replaces an earlier
+   fixture and also writes `.tmp/ctl14/password.txt`.
 
-Start the installed Companion core using its bundled Node 26, a separate
-`--config-dir .tmp/ctl14/companion-config`, `--extra-module-path integrations/companion-orbit/pkg`,
-`--admin-address 127.0.0.1` and `--admin-port 5193`. Disable discovered surfaces
-in this test configuration and add `Orbit_Test` using the synthetic password.
-Paths supplied to the installed executable should be absolute.
+   ```sh
+   cargo build -p orbit-app
+   node integrations/companion-orbit/acceptance/create-fixture.cjs --app=target/debug/orbit-app.exe
+   ```
 
-```sh
-node integrations/companion-orbit/acceptance/installed-host.cjs --companion=http://127.0.0.1:5193 --orbit=http://127.0.0.1:5194 --password-file=.tmp/ctl14/password.txt --canvas-module="C:/Program Files/Companion/resources/node_modules/@napi-rs/canvas"
-```
+2. Start Orbit with the command that the script prints. Remote uses port 5194.
+
+3. Start the installed Companion core with its own configuration folder. On
+   Windows:
+
+   ```sh
+   "C:/Program Files/Companion/resources/node-runtimes/node26/node.exe" "C:/Program Files/Companion/resources/main.js" --config-dir "<repository>/.tmp/ctl14/companion-config" --extra-module-path "<repository>/integrations/companion-orbit/pkg" --admin-address 127.0.0.1 --admin-port 5193
+   ```
+
+   Use absolute paths. A new configuration claims connected Stream Decks: unplug
+   them, or turn off the surface integrations in this configuration first. Add a
+   Presenter Orbit connection named `Orbit_Test`.
+
+4. Run the acceptance:
+
+   ```sh
+   node integrations/companion-orbit/acceptance/installed-host.cjs --companion=http://127.0.0.1:5193 --orbit=http://127.0.0.1:5194 --password-file=.tmp/ctl14/password.txt --canvas-module="C:/Program Files/Companion/resources/node_modules/@napi-rs/canvas"
+   ```
 
 The canvas argument selects the installed Companion renderer library used to
 check the actual button pixel. Stop the two disposable applications after the

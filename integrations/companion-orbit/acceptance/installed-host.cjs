@@ -92,7 +92,7 @@ async function backgroundPixel(location) {
   const initial = await status();
   assert.match(
     initial.workspacePath.replaceAll("\\", "/"),
-    /\/.tmp\/ctl14\/workspace\/workspace.json$/,
+    /\/\.tmp\/ctl14\/data\/Workspaces\/[^/]+\/workspace\.sqlite3$/,
     "Refusing to operate outside the synthetic acceptance workspace.",
   );
   assert.equal(initial.controlsError, undefined);

@@ -1,86 +1,113 @@
+// Creates the synthetic Orbit data folder for the acceptance runners. The app itself creates the workspace, so
+// this script only adds its fixture records and never duplicates the database schema.
+const assert = require("node:assert/strict");
+const { spawn } = require("node:child_process");
+const { once } = require("node:events");
 const fs = require("node:fs");
 const path = require("node:path");
-if (!fs.existsSync("src-tauri/tauri.conf.json"))
-  throw new Error("Run this fixture generator from the Orbit repository root.");
-const root = path.resolve(".tmp/ctl14/workspace");
-function write(file, data) {
-  const target = path.join(root, file);
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  fs.writeFileSync(target, JSON.stringify(data));
+const { DatabaseSync } = require("node:sqlite");
+
+const argument = process.argv.slice(2).find((value) => value.startsWith("--app="));
+assert.ok(argument, "Use --app=PATH to select the orbit-app executable.");
+const app = path.resolve(argument.slice("--app=".length));
+assert.ok(fs.statSync(app).isFile(), `Not an executable: ${app}`);
+const folder = path.resolve(__dirname, "../../../.tmp/ctl14");
+const data = path.join(folder, "data");
+const password = "ctl14-synthetic-test-only";
+const port = 5194;
+
+async function createWorkspace() {
+  const child = spawn(app, ["--data-dir", data], { stdio: "inherit" });
+  const exited = once(child, "exit");
+  exited.catch(() => {});
+  const authorization = `Basic ${Buffer.from(`presenter-orbit:${password}`).toString("base64")}`;
+  try {
+    const deadline = Date.now() + 60000;
+    let answer = "no response";
+    while (Date.now() < deadline) {
+      if (child.exitCode !== null) throw new Error(`Orbit exited with ${child.exitCode}.`);
+      try {
+        const response = await fetch(`http://127.0.0.1:${port}/api/v1/status`, {
+          headers: { authorization },
+          signal: AbortSignal.timeout(2000),
+        });
+        const status = await response.json();
+        if (status.workspacePath) return path.resolve(status.workspacePath);
+        answer = `${response.status} ${JSON.stringify(status)}`.slice(0, 500);
+      } catch (error) {
+        if (error.cause?.code !== "ECONNREFUSED" && error.name !== "TimeoutError") throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    throw new Error(`Orbit did not report a workspace within 60 seconds: ${answer}`);
+  } finally {
+    child.kill();
+    await exited;
+  }
 }
-const timers = [
-  { id: "ctl14-timer", name: "Companion Timer", durationSeconds: 60, allowsOverrun: false, type: "countdown" },
-];
-write("workspace.json", {
-  schema: "presenter-orbit.workspace",
-  version: 1,
-  id: "ctl14-workspace",
-  title: "Companion Acceptance",
-  storage: { layout: "folders" },
-  clearGroups: [],
-  communicationDevices: [],
-  mediaEffectPresets: [],
-  transitionPresets: [],
-  triggerBindings: [],
-  importWarnings: [],
+
+function addFixture(workspace) {
+  const database = new DatabaseSync(workspace);
+  try {
+    database.exec("BEGIN IMMEDIATE");
+    const metadata = JSON.parse(database.prepare("SELECT payload FROM workspace_metadata WHERE id = 1").get().payload);
+    metadata.title = "Companion Acceptance";
+    metadata.countdownTimers = [
+      { id: "ctl14-timer", name: "Companion Timer", durationSeconds: 60, allowsOverrun: false, type: "countdown" },
+    ];
+    metadata.macros = [
+      {
+        id: "ctl14-macro",
+        title: "Companion Clear",
+        actions: [{ id: "clear-props", type: "clear", targetLayer: "prop", enabled: true }],
+      },
+    ];
+    database.prepare("UPDATE workspace_metadata SET payload = ? WHERE id = 1").run(JSON.stringify(metadata));
+    const insert = (table, value) =>
+      database
+        .prepare(`INSERT INTO ${table} (id, position, payload) VALUES (?, 0, ?)`)
+        .run(value.id, JSON.stringify(value));
+    insert("presentations", {
+      id: "ctl14-presentation",
+      title: "Companion Presentation",
+      slides: [
+        { id: "ctl14-slide-1", label: "First", content: "Companion first cue" },
+        { id: "ctl14-slide-2", label: "Second", content: "Companion second cue" },
+      ],
+    });
+    database.exec("DELETE FROM libraries");
+    insert("libraries", { id: "ctl14-library", title: "Companion Test", itemIds: ["ctl14-presentation"] });
+    database.exec("COMMIT");
+  } finally {
+    database.close();
+  }
+}
+
+(async () => {
+  fs.rmSync(data, { recursive: true, force: true });
+  fs.mkdirSync(data, { recursive: true });
+  fs.writeFileSync(
+    path.join(data, "settings.json"),
+    JSON.stringify({
+      audioSettings: { main: { enabled: false }, sdiNdi: { enabled: false } },
+      remoteSettings: {
+        enabled: true,
+        port,
+        password,
+        mcpEnabled: false,
+        proPresenterEnabled: true,
+        stageEnabled: false,
+        midiEnabled: false,
+      },
+    }),
+  );
+  fs.writeFileSync(path.join(folder, "password.txt"), password);
+  const workspace = await createWorkspace();
+  const inside = path.relative(fs.realpathSync.native(data), fs.realpathSync.native(workspace));
+  assert.ok(inside.startsWith(`Workspaces${path.sep}`), `Orbit opened a workspace outside the fixture: ${workspace}`);
+  addFixture(workspace);
+  console.log(`Fixture ready. Start Orbit with:\n"${app}" --data-dir "${data}"`);
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
 });
-write("Libraries/index.json", { libraries: [{ id: "ctl14-library", title: "Companion Test", folder: "Test" }] });
-write("Libraries/Test/library.json", { id: "ctl14-library", title: "Companion Test", items: ["test.json"] });
-write("Libraries/Test/test.json", {
-  id: "ctl14-presentation",
-  title: "Companion Presentation",
-  slides: [
-    { id: "ctl14-slide-1", label: "First", content: "Companion first cue" },
-    { id: "ctl14-slide-2", label: "Second", content: "Companion second cue" },
-  ],
-});
-write("Playlists/index.json", { playlists: [] });
-write("Media/index.json", { libraries: [], media: [] });
-write("Themes/index.json", { themes: [] });
-write("Masks/index.json", { masks: [] });
-write("Configuration/Props/Props", {
-  schemaVersion: 1,
-  props: [],
-  propFolders: [],
-  countdownTimers: timers,
-  macros: [
-    {
-      id: "ctl14-macro",
-      title: "Companion Clear",
-      actions: [{ id: "clear-props", type: "clear", targetLayer: "prop", enabled: true }],
-    },
-  ],
-  macroCollections: [],
-  messages: [],
-  plans: [],
-  scheduledEvents: [],
-});
-write("Configuration/Stage/Stage.json", {
-  schemaVersion: 1,
-  stageLayouts: [],
-  stageScreenAssignments: [],
-  stageMessage: { text: "", state: "cleared" },
-  audienceLooks: [],
-  videoInputs: [],
-  audioInputs: [],
-  recordingPresets: [],
-  tickers: [],
-});
-write("Configuration/Settings.json", {
-  schemaVersion: 1,
-  screenConfig: {},
-  countdownTimers: timers,
-  groupSettings: {},
-  groups: [],
-  keyMappings: {},
-});
-const workspace = path.join(root, "workspace.json");
-const expression = `(async () => {
-  const bridge=window.presenterOrbit;
-  await bridge.loadWorkspace(${JSON.stringify(workspace)});
-  const settings=await bridge.getSettings();
-  await bridge.saveSettings({...settings,presenterOrbitWorkspacePath:${JSON.stringify(workspace)},remoteSettings:{enabled:true,port:5194,password:'ctl14-synthetic-test-only'}});
-  return {ready:true,workspace:${JSON.stringify(workspace)}};
-})()`;
-fs.writeFileSync(".tmp/ctl14/setup-webview.js", expression);
-fs.writeFileSync(".tmp/ctl14/password.txt", "ctl14-synthetic-test-only");
