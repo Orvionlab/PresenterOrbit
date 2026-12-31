@@ -91,6 +91,9 @@ pub const PANELS: [(&str, &str, &str); 18] = [
     ("updates", "settings", "settings.nav.updates"),
 ];
 
+pub(crate) const PRIVACY_URL: &str = "https://orvionlab.com/legal/presenter-orbit/privacy/";
+const TERMS_URL: &str = "https://orvionlab.com/legal/presenter-orbit/terms/";
+
 /// Requests for specific Video sections.
 pub const PATTERNS_PANEL: &str = "video/patterns";
 pub const LOOKS_PANEL: &str = "video/looks";

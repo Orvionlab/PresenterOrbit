@@ -343,6 +343,24 @@ impl SettingsView {
                     .text_color(warning)
                     .child(error)
             }))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(cx.theme().metrics.control_gap)
+                    .child(self.external_link(
+                        "general-privacy",
+                        "legal.privacy",
+                        super::PRIVACY_URL,
+                        cx,
+                    ))
+                    .child(self.external_link(
+                        "general-terms",
+                        "legal.terms",
+                        super::TERMS_URL,
+                        cx,
+                    )),
+            )
             .into_any_element()
     }
 }

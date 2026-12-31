@@ -304,7 +304,7 @@ impl SettingsView {
         .detach();
     }
 
-    fn ndi_link(
+    pub(super) fn external_link(
         &self,
         id: &'static str,
         label: &str,
@@ -341,7 +341,7 @@ impl SettingsView {
                     .text_size(metrics.font_sm)
                     .child(t.t("screenSettings.ndiRuntimeMissing")),
             )
-            .child(self.ndi_link(
+            .child(self.external_link(
                 "settings-ndi-download",
                 "settings.ndiDownload",
                 NDI_DOWNLOAD,
@@ -363,7 +363,7 @@ impl SettingsView {
         }
         let padding = cx.theme().metrics.panel_padding;
         let link = self
-            .ndi_link(
+            .external_link(
                 "settings-ndi-website",
                 "settings.ndiWebsite",
                 "https://ndi.video/",

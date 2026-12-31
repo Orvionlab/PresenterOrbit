@@ -29,6 +29,8 @@ const SETTINGS: &[(&str, &[&str])] = &[
             "settings.general.launchAtLogin",
             "settings.general.startMinimized",
             "settings.general.minimizeToTray",
+            "legal.privacy",
+            "legal.terms",
         ],
     ),
     (

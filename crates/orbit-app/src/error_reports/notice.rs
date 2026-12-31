@@ -68,6 +68,24 @@ impl ErrorReportsNotice {
         .detach();
     }
 
+    fn open_privacy(&self, cx: &mut Context<Self>) {
+        let host = self.runtime.host.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    host.invoke("openExternalUrl", vec![json!(crate::settings::PRIVACY_URL)])
+                })
+                .await;
+            if let Err(error) = result {
+                let _ = this.update(cx, |this, cx| {
+                    this.error = Some(error);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     fn answer_crashes(&mut self, send: bool, cx: &mut Context<Self>) {
         let crashes = self.crashes.clone();
         let task = cx.background_spawn(async move {
@@ -167,6 +185,13 @@ impl Render for ErrorReportsNotice {
                 .flex_col()
                 .gap(theme.metrics.space_md)
                 .children(texts.into_iter().map(|text| div().child(text)))
+                .child(
+                    div().flex().child(
+                        ActionButton::new("error-reports-privacy", t.t("legal.privacy"))
+                            .variant(ButtonVariant::Secondary)
+                            .on_click(cx.listener(|this, _, _, cx| this.open_privacy(cx))),
+                    ),
+                )
                 .children(self.error.clone().map(|error| {
                     div()
                         .id("error-reports-error")

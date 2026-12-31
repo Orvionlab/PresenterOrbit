@@ -6238,6 +6238,8 @@
   "media.orbitContent.lookWaveLines": "Lijnen",
   "media.orbitContent.rings": "Ringen",
   "media.orbitContent.scatter": "Spreiding",
+  "legal.privacy": "Privacybeleid",
+  "legal.terms": "Gebruiksvoorwaarden",
   "errorReports.title": "Foutrapporten",
   "errorReports.purpose": "Presenter Orbit kan een rapport naar Orvionlab sturen als er iets misgaat, zodat het probleem opgelost kan worden.",
   "errorReports.contents": "Een rapport bevat de fout, de plek in de code, recente gebeurtenissen in de app, de appversie en het besturingssysteem. Het bevat geen presentaties, bestandsnamen of accountgegevens. Na een crash vraagt de app apart of het crashbestand verstuurd mag worden. Je kunt dit later wijzigen in Instellingen > Algemeen.",
