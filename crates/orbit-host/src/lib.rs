@@ -9900,7 +9900,8 @@ fn update_video_thumbnail(
         if !seconds.is_finite()
             || seconds < 0.
             || preview.dynamic_media
-            || (preview.width, preview.height) != INSPECTOR_PREVIEW_SIZE
+            || !(1..=INSPECTOR_PREVIEW_SIZE.0).contains(&preview.width)
+            || !(1..=INSPECTOR_PREVIEW_SIZE.1).contains(&preview.height)
             || preview.pixels.len() != preview.width * preview.height * 4
         {
             return Err(

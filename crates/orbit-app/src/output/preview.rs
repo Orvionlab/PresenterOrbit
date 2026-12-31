@@ -342,7 +342,8 @@ impl Preview {
     }
 
     pub fn show_checkerboard(&mut self, cx: &mut Context<Self>) {
-        self.frame.update(cx, |frame, _| frame.show_checkerboard());
+        self.frame
+            .update(cx, |frame, _| frame.show_checkerboard(true));
     }
 
     pub fn set_source(

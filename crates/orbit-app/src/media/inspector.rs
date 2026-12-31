@@ -733,6 +733,7 @@ impl MediaBin {
                                 "search",
                                 t.t("media.action.openFileLocation"),
                             )
+                            .foreground_hover(false)
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
                                     super::reveal_asset(&this.runtime, path.clone(), cx)
@@ -744,25 +745,39 @@ impl MediaBin {
             ));
         if matches!(item["type"].as_str(), Some("image" | "video")) {
             let image = details.and_then(|details| details.image.clone());
+            // The frame follows the picture's own shape; a tall one keeps the height of a 16:9 picture.
+            let ratio = image.as_ref().map_or(16. / 9., |image| {
+                let size = image.size(0);
+                size.width.0 as f32 / size.height.0 as f32
+            });
+            let box_ratio = ratio.max(16. / 9.);
+            let width = ratio / box_ratio;
             let mut thumbnail = div().flex().flex_col().gap(m.space_xs).child(
-                div()
-                    .relative()
-                    .w_full()
-                    .aspect_ratio(16. / 9.)
-                    .overflow_hidden()
-                    .bg(theme.colors.preview_matte_bg)
-                    .when(
-                        details.is_some_and(|details| details.transparent),
-                        |frame| frame.child(assets::transparency_background(&self.selected, cx)),
-                    )
-                    .children(image.map(|image| {
-                        gpui::img(image)
-                            .debug_selector(|| "media-inspector-thumbnail".into())
-                            .absolute()
-                            .inset_0()
-                            .size_full()
-                            .object_fit(gpui::ObjectFit::Contain)
-                    })),
+                div().relative().w_full().aspect_ratio(box_ratio).child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .h_full()
+                        .left(gpui::relative((1. - width) / 2.))
+                        .w(gpui::relative(width))
+                        .overflow_hidden()
+                        .border_1()
+                        .border_color(theme.colors.border_strong)
+                        .when(
+                            details.is_some_and(|details| details.see_through),
+                            |frame| {
+                                frame.child(assets::transparency_background(&self.selected, cx))
+                            },
+                        )
+                        .children(image.map(|image| {
+                            gpui::img(image)
+                                .debug_selector(|| "media-inspector-thumbnail".into())
+                                .absolute()
+                                .inset_0()
+                                .size_full()
+                                .object_fit(gpui::ObjectFit::Fill)
+                        })),
+                ),
             );
             if self.inspects_library() && item["type"] == "video" {
                 let mut actions = div().flex().flex_wrap().gap(m.space_xs).child(
@@ -1319,7 +1334,9 @@ impl MediaBin {
                 .min_h_0()
                 .overflow_hidden()
                 .rounded(metrics.radius_sm)
-                .bg(theme.colors.preview_matte_bg)
+                .when(video.is_some() || !visual, |surface| {
+                    surface.bg(theme.colors.preview_matte_bg)
+                })
                 .when(split, |surface| surface.flex_1())
                 .when(!split, |surface| surface.h(height * 0.26));
             let surface = if let Some((_, source, _)) = &video {

@@ -137,8 +137,8 @@ impl FrameView {
         self.stretch = stretch;
     }
 
-    pub fn show_checkerboard(&mut self) {
-        self.checkerboard = true;
+    pub fn show_checkerboard(&mut self, show: bool) {
+        self.checkerboard = show;
     }
 
     /// Retire an unmounted canvas's atlas images after the replacing window frame is presented.

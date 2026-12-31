@@ -7,7 +7,18 @@ pub(super) struct AssetDetails {
     pub metadata: Value,
     pub error: String,
     pub image: Option<Arc<gpui::RenderImage>>,
+    /// Part of the 16:9 box stays empty, or the picture itself is transparent.
     pub transparent: bool,
+    /// The picture itself is transparent.
+    pub see_through: bool,
+}
+
+pub(super) fn has_transparency(bgra: &[u8]) -> bool {
+    bgra.as_chunks::<4>().0.iter().any(|pixel| pixel[3] < 255)
+}
+
+pub(super) fn fills_box(size: orbit_ui::FrameSize) -> bool {
+    size.width * 9 == size.height * 16
 }
 
 pub(super) fn details_key(workspace: &str, item: &Value) -> Value {
@@ -156,7 +167,7 @@ impl MediaBin {
                                     },
                                     frame.pixels,
                                 )
-                                .map(|image| Some((image, false)))
+                                .map(|image| Some((image, false, false)))
                             })
                     } else if item["type"] == "image" || item["type"] == "video" {
                         host.render_media_thumbnail(&workspace, &item)
@@ -166,15 +177,10 @@ impl MediaBin {
                                     height: frame.height as u32,
                                 };
                                 // A portrait or turned video is opaque but leaves part of its 16:9 box empty.
-                                let transparent = size.width * 9 != size.height * 16
-                                    || frame
-                                        .pixels
-                                        .as_chunks::<4>()
-                                        .0
-                                        .iter()
-                                        .any(|pixel| pixel[3] < 255);
+                                let see_through = has_transparency(&frame.pixels);
+                                let transparent = see_through || !fills_box(size);
                                 orbit_ui::bgra_image(size, frame.pixels)
-                                    .map(|image| Some((image, transparent)))
+                                    .map(|image| Some((image, transparent, see_through)))
                             })
                     } else {
                         Ok(None)
@@ -195,11 +201,12 @@ impl MediaBin {
                     Err(error) => details.error = error,
                 }
                 match image {
-                    Ok(Some((image, transparent))) => {
+                    Ok(Some((image, transparent, see_through))) => {
                         if let Some(old) = details.image.replace(image) {
                             cx.drop_image(old, None);
                         }
                         details.transparent = transparent;
+                        details.see_through = see_through;
                     }
                     Ok(None) => {}
                     Err(error) => details.error = error,

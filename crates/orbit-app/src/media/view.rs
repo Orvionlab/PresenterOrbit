@@ -1059,7 +1059,12 @@ impl MediaBin {
                                         cx.drop_image(previous, None);
                                     }
                                 }
-                                details.transparent = false;
+                                let size = image.size(0);
+                                details.transparent = !assets::fills_box(orbit_ui::FrameSize {
+                                    width: size.width.0 as u32,
+                                    height: size.height.0 as u32,
+                                });
+                                details.see_through = false;
                             }
                         }
                         if let Some(libraries) = response["workspace"]["mediaLibraries"]

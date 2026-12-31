@@ -132,7 +132,7 @@ impl Host {
         native_compositor::render_scene_still(&json!({"backgroundCss":css}), 160, 90)
     }
 
-    /// UI-only asset preview; this never creates a program sink or writes workspace data.
+    /// UI-only asset preview, as large as the picture itself within the preview size. This never creates a program sink or writes workspace data.
     pub fn render_media_asset_preview(
         &self,
         workspace: &str,
@@ -146,7 +146,7 @@ impl Host {
         }
         let path = active_workspace(self.state::<AppState>(), json!(workspace))?;
         let source = media_thumbnail::asset_path(&path, &item)?;
-        item["sourcePath"] = json!(source);
+        item["sourcePath"] = json!(&source);
         let video = item["type"] == "video";
         if let Some(mode) = motion_background::media_decoding_mode(&item) {
             item["mediaHardwareDecoding"] = json!(mode);
@@ -163,7 +163,7 @@ impl Host {
             "currentTime": seconds,
             "clockRevision": clock_revision.unwrap_or_else(|| seconds.to_bits())
         });
-        let scene = json!({"backgroundCss":"#000000","presentationThemeSlide":{"width":width,"height":height,"layers":[item]}});
+        let scene = json!({"backgroundCss":"transparent","presentationThemeSlide":{"width":width,"height":height,"layers":[&item]}});
         if clock_revision.is_none() {
             *stream = None;
         }
@@ -173,7 +173,12 @@ impl Host {
         loop {
             let frame = compositor.try_render_preview_for("media-asset", &scene, width, height)?;
             if !frame.dynamic_media {
-                return Ok(frame);
+                return frame.trim_to_picture(&item, || {
+                    let image = native_render::NativeRenderRuntime::new_static_preview()
+                        .image_frame(&source)?
+                        .image;
+                    Ok((image.width(), image.height()))
+                });
             }
             if std::time::Instant::now() >= deadline {
                 return Err("Media preview did not produce a decoded frame.".into());

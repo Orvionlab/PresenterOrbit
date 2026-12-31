@@ -829,6 +829,63 @@ impl NativeLayeredFrame {
 }
 
 impl NativeFrame {
+    /// Cuts away the empty space that a fitted picture leaves in its frame. `picture_size` is only read for a picture
+    /// with transparency of its own, whose clear edges belong to it.
+    pub(crate) fn trim_to_picture(
+        self,
+        item: &Value,
+        picture_size: impl FnOnce() -> Result<(u32, u32), String>,
+    ) -> Result<Self, String> {
+        let alpha = |x: usize, y: usize| self.pixels[(y * self.width + x) * 4 + 3];
+        let (mut left, mut top, mut right, mut bottom) = (self.width, self.height, 0, 0);
+        for y in 0..self.height {
+            let Some(first) = (0..self.width).find(|x| alpha(*x, y) > 0) else {
+                continue;
+            };
+            let last = (first..self.width).rfind(|x| alpha(*x, y) > 0);
+            left = left.min(first);
+            right = right.max(last.unwrap_or(first) + 1);
+            top = top.min(y);
+            bottom = y + 1;
+        }
+        let opaque = (top..bottom).all(|y| (left..right).all(|x| alpha(x, y) == 255));
+        if item["type"] == "Image" && !(opaque && left < right) {
+            let scale = item["mediaScale"].as_str().unwrap_or("Scale to Fit");
+            let rotation = json_number(item.get("mediaRotation")).map_or(0., normalize_degrees);
+            if scale != "Scale to Fit" || rotation % 90. != 0. {
+                return Ok(self);
+            }
+            let (mut width, mut height) = picture_size()?;
+            if rotation % 180. != 0. {
+                (width, height) = (height, width);
+            }
+            let (width, height) = (f64::from(width.max(1)), f64::from(height.max(1)));
+            let factor = (self.width as f64 / width).min(self.height as f64 / height);
+            let alignment = item["mediaAlignment"].as_str().unwrap_or("Middle Center");
+            let place = |length: f64, target: usize, vertical| {
+                let length = fitted_side(length * factor, target);
+                let start = (target - length) as f64 * alignment_factor(alignment, vertical);
+                let start = start.round() as usize;
+                (start, start + length)
+            };
+            (left, right) = place(width, self.width, false);
+            (top, bottom) = place(height, self.height, true);
+        }
+        if left >= right || (left, top, right, bottom) == (0, 0, self.width, self.height) {
+            return Ok(self);
+        }
+        let pixels = (top..bottom)
+            .flat_map(|y| &self.pixels[(y * self.width + left) * 4..(y * self.width + right) * 4])
+            .copied()
+            .collect();
+        Ok(Self {
+            width: right - left,
+            height: bottom - top,
+            pixels,
+            dynamic_media: self.dynamic_media,
+        })
+    }
+
     /// Filter the whole pixel footprint so thin strokes survive fractional reductions.
     pub fn preview_thumbnail(self, width: u32, height: u32) -> Result<Self, String> {
         use pic_scale::{

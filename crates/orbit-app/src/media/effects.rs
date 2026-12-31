@@ -990,6 +990,7 @@ impl MediaBin {
         self.effect_preview_key = key.clone();
         let host = self.runtime.host.clone();
         let workspace = self.workspace.clone();
+        let still = item["type"] == "image";
         let stream = self.preview_stream.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -1009,7 +1010,8 @@ impl MediaBin {
                         height: image.height as u32,
                     };
                     let bytes = image.pixels;
-                    orbit_ui::bgra_image(size, bytes).map(|image| (size, image))
+                    let transparent = still && assets::has_transparency(&bytes);
+                    orbit_ui::bgra_image(size, bytes).map(|image| (size, image, transparent))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -1019,13 +1021,14 @@ impl MediaBin {
                     return;
                 }
                 match result {
-                    Ok((size, image)) => {
+                    Ok((size, image, transparent)) => {
                         this.rendered_media_preview = Some(MediaPreviewFrame {
                             key,
                             size,
                             image: image.clone(),
                         });
                         this.effect_preview.update(cx, |frame, cx| {
+                            frame.show_checkerboard(transparent);
                             frame.set_source(Some(size), cx);
                             frame.set_image(image, cx);
                         });
