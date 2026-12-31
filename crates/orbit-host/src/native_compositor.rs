@@ -12,7 +12,8 @@ use serde_json::{json, Map, Value};
 
 use crate::native_media_effects::{for_each_row, lanes, whole, View};
 use crate::native_render::{
-    scrolling_is_active, CutOutBackdrop, NativeImageFrame, NativeRenderRuntime, VideoDecoding,
+    blur_alpha_mask, media_alignment_factor, scrolling_is_active, CutOutBackdrop, NativeImageFrame,
+    NativeRenderRuntime, VideoDecoding,
 };
 use crate::native_transitions;
 use crate::output_playback::scroll_content_key_for_value;
@@ -27,7 +28,7 @@ mod native_chart;
 mod native_fill_playback;
 pub(crate) use native_fill_playback::PropVideoSettings;
 #[path = "native_linked_text.rs"]
-mod native_linked_text;
+pub(crate) mod native_linked_text;
 pub(crate) use native_linked_text::{format_timer_value_with_style, format_wall_clock_timer};
 #[path = "native_object_builds.rs"]
 mod native_object_builds;
@@ -863,7 +864,7 @@ impl NativeFrame {
             let alignment = item["mediaAlignment"].as_str().unwrap_or("Middle Center");
             let place = |length: f64, target: usize, vertical| {
                 let length = fitted_side(length * factor, target);
-                let start = (target - length) as f64 * alignment_factor(alignment, vertical);
+                let start = (target - length) as f64 * media_alignment_factor(alignment, vertical);
                 let start = start.round() as usize;
                 (start, start + length)
             };
@@ -7395,7 +7396,8 @@ fn paint_image_in_rect(
         let start = (top as usize * width + left as usize) * 4;
         let size = (image.width() as usize, image.height() as usize);
         let centered = |rendered: usize, target: usize, vertical| {
-            ((rendered - target) as f64 * alignment_factor(alignment, vertical)).round() as usize
+            ((rendered - target) as f64 * media_alignment_factor(alignment, vertical)).round()
+                as usize
         };
         let part = ScaledPart {
             scaled: (rendered_width, rendered_height),
@@ -7497,8 +7499,8 @@ fn paint_image_in_rect(
             let (width, height) = upright(target_width as u32, target_height as u32);
             orient(scale_blur_backdrop(image, width, height))
         });
-    let alignment_x = alignment_factor(alignment, false);
-    let alignment_y = alignment_factor(alignment, true);
+    let alignment_x = media_alignment_factor(alignment, false);
+    let alignment_y = media_alignment_factor(alignment, true);
     let rendered_left = left
         + ((target_width as isize - rendered_width as isize) as f64 * alignment_x).round() as isize;
     let rendered_top = top
@@ -7728,25 +7730,6 @@ fn enlarge_row(
         let color = lanes::mix(row[first - left], row[second - left], mix);
         let [red, green, blue, alpha] = lanes::to_bytes(color);
         blend_over(pixel, [blue, green, red, alpha], opacity);
-    }
-}
-
-fn alignment_factor(alignment: &str, vertical: bool) -> f64 {
-    let lower = alignment.to_ascii_lowercase();
-    if vertical {
-        if lower.contains("top") {
-            0.0
-        } else if lower.contains("bottom") {
-            1.0
-        } else {
-            0.5
-        }
-    } else if lower.contains("left") {
-        0.0
-    } else if lower.contains("right") {
-        1.0
-    } else {
-        0.5
     }
 }
 
@@ -8001,41 +7984,6 @@ pub(crate) fn leading_number(value: Option<&Value>) -> Option<f64> {
             .unwrap_or(value.len());
         value[..end].trim().parse::<f64>().ok()
     })
-}
-
-fn blur_alpha_mask(mask: &[u8], width: usize, height: usize, radius: usize) -> Vec<u8> {
-    if radius == 0 || width == 0 || height == 0 {
-        return mask.to_vec();
-    }
-    let mut horizontal = vec![0_u8; mask.len()];
-    let mut output = vec![0_u8; mask.len()];
-    let mut prefix = vec![0_usize; width.saturating_add(1)];
-    for y in 0..height {
-        prefix[0] = 0;
-        for x in 0..width {
-            prefix[x + 1] = prefix[x] + mask[y * width + x] as usize;
-        }
-        for x in 0..width {
-            let start = x.saturating_sub(radius);
-            let end = (x + radius + 1).min(width);
-            let sum = prefix[end] - prefix[start];
-            horizontal[y * width + x] = (sum / (end - start).max(1)) as u8;
-        }
-    }
-    prefix.resize(height.saturating_add(1), 0);
-    for x in 0..width {
-        prefix[0] = 0;
-        for y in 0..height {
-            prefix[y + 1] = prefix[y] + horizontal[y * width + x] as usize;
-        }
-        for y in 0..height {
-            let start = y.saturating_sub(radius);
-            let end = (y + radius + 1).min(height);
-            let sum = prefix[end] - prefix[start];
-            output[y * width + x] = (sum / (end - start).max(1)) as u8;
-        }
-    }
-    output
 }
 
 /// Blurs or inverts the composited backdrop inside a shape, like ProPresenter's background effect fill.

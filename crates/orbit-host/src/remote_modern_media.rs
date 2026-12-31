@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use serde_json::{json, Value};
 
 use super::super::{data, Backend};
-use super::catalog::{identity, matches_id};
+use super::catalog::{identity, matches_id, required_array, required_string};
 use super::media_metadata;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -739,21 +739,6 @@ fn parent_id(library: &Value) -> Result<Option<&str>, String> {
         Some(Value::String(parent)) => Ok(Some(parent)),
         Some(_) => Err("Media library parent identity must be a string.".into()),
     }
-}
-
-fn required_array<'a>(value: &'a Value, field: &str, message: &str) -> Result<&'a [Value], String> {
-    value
-        .get(field)
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .ok_or_else(|| message.to_string())
-}
-
-fn required_string<'a>(value: &'a Value, field: &str, message: &str) -> Result<&'a str, String> {
-    value
-        .get(field)
-        .and_then(Value::as_str)
-        .ok_or_else(|| message.to_string())
 }
 
 fn required_id<'a>(value: &'a Value, field: &str, message: &str) -> Result<&'a str, String> {

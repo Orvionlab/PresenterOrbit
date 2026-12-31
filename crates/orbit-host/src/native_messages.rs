@@ -1,3 +1,4 @@
+use crate::native_compositor::native_linked_text::format_timer_value;
 use crate::native_timers::TimerRegistry;
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
@@ -224,9 +225,9 @@ fn refresh(
                         .or_else(|| {
                             crate::native_compositor::format_timer_value_with_style(millis, format)
                         })
-                        .unwrap_or_else(|| format_timer(millis))
+                        .unwrap_or_else(|| format_timer_value(millis))
                     } else {
-                        format_timer(millis)
+                        format_timer_value(millis)
                     }
                 }
                 _ => return Err("Unsupported message token type.".into()),
@@ -314,20 +315,4 @@ pub fn clock_time_pattern(style: &str, use_24: bool) -> Option<&'static str> {
         ("seconds-zone-long", false) => "%I:%M:%S %p UTC%:z",
         _ => return None,
     })
-}
-
-fn format_timer(milliseconds: i64) -> String {
-    let seconds = milliseconds.unsigned_abs() / 1000;
-    let hours = seconds / 3600;
-    let minutes = seconds / 60 % 60;
-    format!(
-        "{}{}{minutes}:{:02}",
-        if milliseconds < 0 { "−" } else { "" },
-        if hours > 0 {
-            format!("{hours}:")
-        } else {
-            String::new()
-        },
-        seconds % 60
-    )
 }

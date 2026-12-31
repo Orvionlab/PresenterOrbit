@@ -6198,22 +6198,7 @@ fn present_native_output_sources(
     if source_ids.is_empty() {
         return Ok(());
     }
-    let mut outputs = state
-        .display_outputs
-        .lock()
-        .map_err(|_| "Output state is unavailable.".to_string())?
-        .values()
-        .filter(|output| output.active)
-        .cloned()
-        .collect::<Vec<_>>();
-    outputs.extend(
-        state
-            .windowed_outputs
-            .lock()
-            .map_err(|_| "Output state is unavailable.".to_string())?
-            .values()
-            .cloned(),
-    );
+    let outputs = active_outputs(state)?;
     let mut paired = HashSet::new();
     for output in outputs {
         if source_ids.contains(&output.source_screen_id)
@@ -6648,8 +6633,9 @@ fn commit_canonical_output_content(
     Ok(())
 }
 
-fn refresh_output_consumers(state: &AppState) -> Result<(), String> {
-    let mut windows = state
+/// The active display outputs and every windowed output.
+fn active_outputs(state: &AppState) -> Result<Vec<WindowedOutput>, String> {
+    let mut outputs = state
         .display_outputs
         .lock()
         .map_err(|_| "Output state is unavailable.".to_string())?
@@ -6657,7 +6643,7 @@ fn refresh_output_consumers(state: &AppState) -> Result<(), String> {
         .filter(|output| output.active)
         .cloned()
         .collect::<Vec<_>>();
-    windows.extend(
+    outputs.extend(
         state
             .windowed_outputs
             .lock()
@@ -6665,6 +6651,11 @@ fn refresh_output_consumers(state: &AppState) -> Result<(), String> {
             .values()
             .cloned(),
     );
+    Ok(outputs)
+}
+
+fn refresh_output_consumers(state: &AppState) -> Result<(), String> {
+    let windows = active_outputs(state)?;
     let mut paired = HashSet::new();
     for output in &windows {
         if native_key_fill::claim(state, output, &mut paired)? {
@@ -6754,22 +6745,7 @@ fn refresh_output_consumers_latest(state: &AppState, target: u64) -> Result<(), 
     if !is_current() {
         return Ok(());
     }
-    let mut windows = state
-        .display_outputs
-        .lock()
-        .map_err(|_| "Output state is unavailable.".to_string())?
-        .values()
-        .filter(|output| output.active)
-        .cloned()
-        .collect::<Vec<_>>();
-    windows.extend(
-        state
-            .windowed_outputs
-            .lock()
-            .map_err(|_| "Output state is unavailable.".to_string())?
-            .values()
-            .cloned(),
-    );
+    let windows = active_outputs(state)?;
     let mut paired = HashSet::new();
     for output in &windows {
         if !is_current() {
@@ -6891,22 +6867,7 @@ fn prerender_next_output_frames(state: &AppState, target: u64) -> Result<(), Str
         return Ok(());
     };
     let (next_outputs, _) = rss_output::resolve_output_scenes(next_inputs, &rss_snapshot);
-    let mut windows = state
-        .display_outputs
-        .lock()
-        .map_err(|_| "Output state is unavailable.".to_string())?
-        .values()
-        .filter(|output| output.active)
-        .cloned()
-        .collect::<Vec<_>>();
-    windows.extend(
-        state
-            .windowed_outputs
-            .lock()
-            .map_err(|_| "Output state is unavailable.".to_string())?
-            .values()
-            .cloned(),
-    );
+    let windows = active_outputs(state)?;
     let mut rendered = HashMap::new();
     for output in &windows {
         if !is_current() {
@@ -9182,22 +9143,7 @@ fn tick_native_outputs(state: &AppState, redraw_static: bool) -> Result<usize, S
         return Ok(0);
     }
     let generation = state.output_render_requested.load(Ordering::Acquire);
-    let mut outputs = state
-        .display_outputs
-        .lock()
-        .map_err(|_| "Output state is unavailable.".to_string())?
-        .values()
-        .filter(|output| output.active)
-        .cloned()
-        .collect::<Vec<_>>();
-    outputs.extend(
-        state
-            .windowed_outputs
-            .lock()
-            .map_err(|_| "Output state is unavailable.".to_string())?
-            .values()
-            .cloned(),
-    );
+    let outputs = active_outputs(state)?;
     let mut presented = 0;
     let mut paired = HashSet::new();
     for output in outputs {

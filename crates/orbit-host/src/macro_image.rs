@@ -1,3 +1,4 @@
+use base64::{engine::general_purpose::STANDARD, Engine};
 use image::DynamicImage;
 use serde_json::{json, Value};
 use std::{io::Cursor, path::Path};
@@ -48,40 +49,12 @@ pub fn validate_data(data: &str) -> Result<(), String> {
 
 /// Decode canonical base64 image data without validating the image format.
 pub fn decode_data(data: &str) -> Result<Vec<u8>, String> {
-    if data.len() > 5_592_408 || !data.len().is_multiple_of(4) {
-        return Err("Macro image base64 is invalid or exceeds 4 MiB.".into());
+    if data.len() > 5_592_408 {
+        return Err("Macro image base64 exceeds 4 MiB.".into());
     }
-    let mut decoded = Vec::with_capacity(data.len() / 4 * 3);
-    for chunk in data.as_bytes().as_chunks::<4>().0 {
-        let mut value = 0u32;
-        let mut padding = 0;
-        for byte in chunk {
-            let digit = match byte {
-                b'A'..=b'Z' => byte - b'A',
-                b'a'..=b'z' => byte - b'a' + 26,
-                b'0'..=b'9' => byte - b'0' + 52,
-                b'+' => 62,
-                b'/' => 63,
-                b'=' => {
-                    padding += 1;
-                    0
-                }
-                _ => return Err("Macro image base64 contains invalid bytes.".into()),
-            };
-            value = (value << 6) | u32::from(digit);
-        }
-        decoded.push((value >> 16) as u8);
-        if padding < 2 {
-            decoded.push((value >> 8) as u8);
-        }
-        if padding == 0 {
-            decoded.push(value as u8);
-        }
-    }
-    if crate::workspace::base64(&decoded) != data {
-        return Err("Macro image base64 is not canonical.".into());
-    }
-    Ok(decoded)
+    STANDARD
+        .decode(data)
+        .map_err(|error| format!("Macro image base64 is invalid: {error}"))
 }
 
 pub(crate) fn custom_image(item: &Value) -> Result<DynamicImage, String> {

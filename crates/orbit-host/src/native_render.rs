@@ -3669,8 +3669,8 @@ fn pad_alpha_mask(
     (output, padded_width, padded_height)
 }
 
-fn blur_alpha_mask(mask: &[u8], width: usize, height: usize, radius: usize) -> Vec<u8> {
-    if radius == 0 {
+pub(crate) fn blur_alpha_mask(mask: &[u8], width: usize, height: usize, radius: usize) -> Vec<u8> {
+    if radius == 0 || width == 0 || height == 0 {
         return mask.to_vec();
     }
     let mut horizontal = vec![0_u8; mask.len()];
@@ -3988,8 +3988,8 @@ fn paint_media_fill_mask(
         .get("mediaFillAlignment")
         .and_then(Value::as_str)
         .unwrap_or("Middle Center");
-    let alignment_x = text_media_alignment_factor(alignment, false);
-    let alignment_y = text_media_alignment_factor(alignment, true);
+    let alignment_x = media_alignment_factor(alignment, false);
+    let alignment_y = media_alignment_factor(alignment, true);
     // Only the part of the picture inside the text box is scaled.
     let place = |rendered: usize, target: usize, alignment: f64| {
         let start = ((target as f64 - rendered as f64) * alignment).round() as isize;
@@ -4054,7 +4054,7 @@ fn paint_media_fill_mask(
     painted.into_inner()
 }
 
-fn text_media_alignment_factor(alignment: &str, vertical: bool) -> f64 {
+pub(crate) fn media_alignment_factor(alignment: &str, vertical: bool) -> f64 {
     let alignment = alignment.to_ascii_lowercase();
     if vertical {
         if alignment.contains("top") {

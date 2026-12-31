@@ -333,19 +333,7 @@ impl Store {
         let book = find_book(&package.books, book_label)
             .ok_or_else(|| format!("Book {book_label:?} is not available in this translation."))?;
         let (start_chapter, start_verse, end_chapter, end_verse) = parse_reference_range(range)?;
-        if start_chapter == 0
-            || start_chapter > 200
-            || end_chapter == 0
-            || end_chapter > 200
-            || end_chapter < start_chapter
-            || end_chapter - start_chapter > 10
-            || start_verse.is_some_and(|verse| verse == 0 || verse > 200)
-            || end_verse.is_some_and(|verse| verse == 0 || verse > 200)
-            || (start_chapter == end_chapter
-                && start_verse
-                    .zip(end_verse)
-                    .is_some_and(|(start, end)| end < start))
-        {
+        if !valid_range((start_chapter, start_verse), (end_chapter, end_verse)) {
             return Err("Bible reference range is invalid.".into());
         }
         Ok(PassageRequest {
@@ -371,23 +359,10 @@ impl Store {
                 "A passage requires 1 to {MAX_PARALLEL_TRANSLATIONS} valid translation IDs."
             ));
         }
-        if request.chapter_start == 0
-            || request.chapter_start > 200
-            || request.chapter_end > 200
-            || request.chapter_end < request.chapter_start
-            || request.chapter_end - request.chapter_start > 10
-            || request
-                .verse_start
-                .is_some_and(|verse| verse == 0 || verse > 200)
-            || request
-                .verse_end
-                .is_some_and(|verse| verse == 0 || verse > 200)
-            || (request.chapter_start == request.chapter_end
-                && request
-                    .verse_start
-                    .zip(request.verse_end)
-                    .is_some_and(|(start, end)| end < start))
-        {
+        if !valid_range(
+            (request.chapter_start, request.verse_start),
+            (request.chapter_end, request.verse_end),
+        ) {
             return Err("Bible passage range is invalid.".into());
         }
         let unique_ids = request.translation_ids.iter().collect::<HashSet<_>>();
@@ -723,6 +698,16 @@ fn find_book<'a>(books: &'a [Book], label: &str) -> Option<&'a Book> {
                 .iter()
                 .find(|book| compact(&book.name).starts_with(&label))
         })
+}
+
+/// Whether a passage from chapter and verse `start` to `end` stays within the limits of one request.
+fn valid_range(start: (u32, Option<u32>), end: (u32, Option<u32>)) -> bool {
+    let verse = |verse: Option<u32>| verse.is_none_or(|verse| (1..=200).contains(&verse));
+    start.0 >= 1
+        && (start.0..=200.min(start.0.saturating_add(10))).contains(&end.0)
+        && verse(start.1)
+        && verse(end.1)
+        && (start.0 != end.0 || start.1.zip(end.1).is_none_or(|(start, end)| start <= end))
 }
 
 fn parse_reference_range(value: &str) -> Result<(u32, Option<u32>, u32, Option<u32>), String> {

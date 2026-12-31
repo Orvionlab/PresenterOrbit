@@ -602,7 +602,7 @@ pub(super) fn timer_milliseconds(
     }
 }
 
-fn format_timer_value(milliseconds: i64) -> String {
+pub(crate) fn format_timer_value(milliseconds: i64) -> String {
     let negative = milliseconds < 0;
     let total = milliseconds.unsigned_abs() / 1000;
     let seconds = total % 60;

@@ -832,7 +832,11 @@ fn one_match<'a>(
     Ok(result)
 }
 
-fn required_array<'a>(value: &'a Value, field: &str, message: &str) -> Result<&'a [Value], String> {
+pub(super) fn required_array<'a>(
+    value: &'a Value,
+    field: &str,
+    message: &str,
+) -> Result<&'a [Value], String> {
     value
         .get(field)
         .and_then(Value::as_array)
@@ -847,7 +851,11 @@ fn required_object<'a>(value: &'a Value, field: &str, message: &str) -> Result<&
         .ok_or_else(|| message.to_string())
 }
 
-fn required_string<'a>(value: &'a Value, field: &str, message: &str) -> Result<&'a str, String> {
+pub(super) fn required_string<'a>(
+    value: &'a Value,
+    field: &str,
+    message: &str,
+) -> Result<&'a str, String> {
     value
         .get(field)
         .and_then(Value::as_str)
