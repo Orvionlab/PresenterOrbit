@@ -66,6 +66,8 @@ if (packageVersion !== version)
 
 const updateBaseUrl = process.env.PRESENTER_ORBIT_UPDATE_BASE_URL?.replace(/\/$/u, "");
 const updatePublicKey = process.env.PRESENTER_ORBIT_UPDATE_PUBLIC_KEY?.trim();
+// Only updater builds send error reports, and only they need debug symbols.
+const errorReports = updater && Boolean(process.env.PRESENTER_ORBIT_SENTRY_DSN?.trim());
 const updaterSigningEnv = {
   TAURI_SIGNING_PRIVATE_KEY: process.env.TAURI_SIGNING_PRIVATE_KEY,
   TAURI_SIGNING_PRIVATE_KEY_PASSWORD: process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD,
@@ -127,6 +129,7 @@ const binary = join(releaseDirectory, exeName);
 const bridge = join(releaseDirectory, platform === "windows" ? "orbit-mcp.exe" : "orbit-mcp");
 if (!(await stat(binary).catch(() => undefined))?.isFile())
   throw new Error(`The release executable is missing: ${binary}`);
+if (errorReports && !skipBuild) await writeSymbols();
 if (platform === "linux") {
   for (const path of [binary, bridge]) {
     const file = await open(path, "r");
@@ -180,13 +183,36 @@ async function cargoBuild() {
   if (!updater) {
     delete env.PRESENTER_ORBIT_UPDATE_BASE_URL;
     delete env.PRESENTER_ORBIT_UPDATE_PUBLIC_KEY;
+    delete env.PRESENTER_ORBIT_SENTRY_DSN;
   }
+  // Only the workspace crates: debug information in the dependencies would miss the release build cache.
+  const debug = errorReports
+    ? ["orbit-app", "orbit-host", "orbit-ui"].flatMap((name) => [
+        "--config",
+        `profile.release.package.${name}.debug="line-tables-only"`,
+      ])
+    : [];
   await run(
     "cargo",
-    ["build", "--release", "-p", "orbit-app", ...(nativeArch || !rustTarget ? [] : ["--target", rustTarget])],
+    ["build", "--release", "-p", "orbit-app", ...debug, ...(nativeArch || !rustTarget ? [] : ["--target", rustTarget])],
     projectRoot,
     platform === "macos" && !osSigning ? macAdHocEnvironment(env) : env,
   );
+}
+
+/** Moves the debug symbols out of the executable to `symbols/`, for the upload to Sentry. */
+async function writeSymbols() {
+  const symbols = join(outputRoot, "symbols");
+  await mkdir(symbols);
+  if (platform === "windows") {
+    await cp(binary, join(symbols, exeName));
+    await cp(join(releaseDirectory, "orbit_app.pdb"), join(symbols, "orbit_app.pdb"));
+  } else if (platform === "macos") {
+    await run("dsymutil", [binary, "-o", join(symbols, "orbit-app.dSYM")]);
+  } else {
+    await run("objcopy", ["--only-keep-debug", binary, join(symbols, "orbit-app.debug")]);
+    await run("objcopy", ["--strip-debug", binary]);
+  }
 }
 
 async function stageApplication(

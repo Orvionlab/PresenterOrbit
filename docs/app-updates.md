@@ -45,8 +45,8 @@ Release workflow artifacts are retained for three days. This does not affect pub
 
 Configure the GitHub environment named `release` with a deployment tag rule for `v*` and a deployment branch rule for `v*-publish` to allow publication retries from a fix branch.
 
-- Variables are `PRESENTER_ORBIT_UPDATE_BASE_URL` (currently `https://presenter-update.orvionlab.com`), `PRESENTER_ORBIT_UPDATE_PUBLIC_KEY` (the `.pub` file contents), `CLOUDFLARE_ACCOUNT_ID`, and `CLOUDFLARE_R2_BUCKET`.
-- Secrets are `TAURI_SIGNING_PRIVATE_KEY` (the encrypted key file contents), `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, `CLOUDFLARE_R2_ACCESS_KEY_ID`, and `CLOUDFLARE_R2_SECRET_ACCESS_KEY`. Scope the R2 token to Object Read & Write on the release bucket.
+- Variables are `PRESENTER_ORBIT_UPDATE_BASE_URL` (currently `https://presenter-update.orvionlab.com`), `PRESENTER_ORBIT_UPDATE_PUBLIC_KEY` (the `.pub` file contents), `CLOUDFLARE_ACCOUNT_ID`, and `CLOUDFLARE_R2_BUCKET`. [Error reports](error-reports.md) need `PRESENTER_ORBIT_SENTRY_DSN`, `SENTRY_ORG` and `SENTRY_PROJECT`.
+- Secrets are `TAURI_SIGNING_PRIVATE_KEY` (the encrypted key file contents), `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, `CLOUDFLARE_R2_ACCESS_KEY_ID`, `CLOUDFLARE_R2_SECRET_ACCESS_KEY`, and `SENTRY_AUTH_TOKEN` for error reports. Scope the R2 token to Object Read & Write on the release bucket.
 
 The workflow verifies the signing keys match before building. It uploads versioned objects first, checks the public URLs, and publishes the manifests after the GitHub release assets. Existing public versioned objects are immutable. If you installed the first `0.0.1-alpha.1` build, install the replacement from GitHub once to move to the root feed.
 

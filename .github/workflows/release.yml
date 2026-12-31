@@ -128,9 +128,19 @@ jobs:
         env:
           PRESENTER_ORBIT_PROPRESENTER_SCHEMA_VERSION: ${{ needs.check.outputs.propresenter_schema_version }}
           PRESENTER_ORBIT_UPDATE_BASE_URL: ${{ vars.PRESENTER_ORBIT_UPDATE_BASE_URL }}
+          PRESENTER_ORBIT_SENTRY_DSN: ${{ vars.PRESENTER_ORBIT_SENTRY_DSN }}
           PRESENTER_ORBIT_UPDATE_PUBLIC_KEY: ${{ vars.PRESENTER_ORBIT_UPDATE_PUBLIC_KEY }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      - name: Upload debug symbols for error reports
+        if: vars.PRESENTER_ORBIT_SENTRY_DSN != ''
+        # Without symbols the reports lack line numbers; that must not hold back a release.
+        continue-on-error: true
+        run: npx --yes @sentry/cli@3.8.4 debug-files upload dist/gpui/symbols
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ vars.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT }}
       - name: Smoke test the portable package
         run: |
           $zip = Get-ChildItem dist/gpui -Filter *-portable.zip | Select-Object -First 1
@@ -203,9 +213,19 @@ jobs:
         env:
           PRESENTER_ORBIT_PROPRESENTER_SCHEMA_VERSION: ${{ needs.check.outputs.propresenter_schema_version }}
           PRESENTER_ORBIT_UPDATE_BASE_URL: ${{ vars.PRESENTER_ORBIT_UPDATE_BASE_URL }}
+          PRESENTER_ORBIT_SENTRY_DSN: ${{ vars.PRESENTER_ORBIT_SENTRY_DSN }}
           PRESENTER_ORBIT_UPDATE_PUBLIC_KEY: ${{ vars.PRESENTER_ORBIT_UPDATE_PUBLIC_KEY }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      - name: Upload debug symbols for error reports
+        if: vars.PRESENTER_ORBIT_SENTRY_DSN != ''
+        # Without symbols the reports lack line numbers; that must not hold back a release.
+        continue-on-error: true
+        run: npx --yes @sentry/cli@3.8.4 debug-files upload dist/gpui/symbols
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ vars.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-package-${{ matrix.platform }}-${{ matrix.arch }}
