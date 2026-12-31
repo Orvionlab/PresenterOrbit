@@ -1098,7 +1098,7 @@ impl MediaBin {
                 self.rebuild();
             }
             if created {
-                self.place_new_items(false, &[id.to_owned()], active, cx);
+                self.place_new_items(false, &[id.to_owned()], active, &[], cx);
             }
             self.select_asset(id, cx);
             if response["motionBackgroundStill"] == true {

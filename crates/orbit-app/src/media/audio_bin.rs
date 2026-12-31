@@ -609,18 +609,16 @@ impl MediaBin {
                             });
                             return;
                         }
-                        let mut media = this.media.clone();
-                        media.extend(
-                            result["media"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .cloned()
-                                .map(|mut item| {
-                                    item["libraryId"] = json!(library);
-                                    item
-                                }),
-                        );
+                        let media = result["media"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .cloned()
+                            .map(|mut item| {
+                                item["libraryId"] = json!(library);
+                                item
+                            })
+                            .collect();
                         this.add_media(media, cx);
                     }
                     Err(error) => this.runtime.status.update(cx, |status, cx| {

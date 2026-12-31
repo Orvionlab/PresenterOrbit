@@ -1332,7 +1332,7 @@ impl MediaBin {
         if self.edits_blocked() || self.workspace.is_empty() {
             return;
         }
-        let mut media = self.media.clone();
+        let mut media = vec![];
         let mut folders = vec![];
         for path in &paths.0 {
             let Some(kind) = media_kind(path) else {
@@ -1362,29 +1362,72 @@ impl MediaBin {
             item["libraryId"] = json!(target);
             media.push(item);
         }
-        if media != self.media {
-            self.add_media(media, cx);
-        }
+        self.add_media(media, cx);
         if !folders.is_empty() {
             self.import_folders(folders, place, audio, cx);
         }
     }
-    /// Saves a media list with new items at the end, then moves those below the active item of their playlist.
-    pub(super) fn add_media(&mut self, media: Vec<Value>, cx: &mut Context<Self>) {
-        let ids = |audio: bool| -> Vec<String> {
-            media[self.media.len()..]
-                .iter()
-                .filter(|item| (item["type"] == "audio") == audio)
-                .map(|item| text(item, "id").to_owned())
-                .collect()
-        };
-        let added = [false, true].map(|audio| (audio, ids(audio), self.active_item(audio)));
-        self.save_media_edit(Some(media), None, cx, move |this, cx| {
-            this.refresh(cx);
-            for (audio, ids, active) in added {
-                this.place_new_items(audio, &ids, active, cx);
+    /// Adds new items below the active item of their playlist.
+    pub(super) fn add_media(&mut self, items: Vec<Value>, cx: &mut Context<Self>) {
+        let (sounds, graphics): (Vec<_>, Vec<_>) =
+            items.into_iter().partition(|item| item["type"] == "audio");
+        for (audio, items) in [(false, graphics), (true, sounds)] {
+            let active = self.active_item(audio);
+            self.import_media(audio, items, active, cx);
+        }
+    }
+    /// Saves new items a few at a time, so each shows as soon as its file is copied. An error stops the rest.
+    pub(super) fn import_media(
+        &mut self,
+        audio: bool,
+        items: Vec<Value>,
+        mut active: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if items.is_empty() {
+            return;
+        }
+        let workspace = self.workspace.clone();
+        cx.spawn(async move |this, cx| {
+            let batches = cx
+                .background_spawn(async move { model::import_batches(items) })
+                .await;
+            let mut added: Vec<String> = vec![];
+            for batch in batches {
+                // Dropped without an answer when the batch is not saved.
+                let (saved, wait) = futures::channel::oneshot::channel();
+                let ids: Vec<_> = batch
+                    .iter()
+                    .map(|item| text(item, "id").to_owned())
+                    .collect();
+                let below = active.take();
+                active = ids.last().cloned();
+                let earlier = added.clone();
+                added.extend(ids.iter().cloned());
+                let started = this.update(cx, |this, cx| {
+                    let removed = |item: &Value| {
+                        !text(item, "libraryId").is_empty()
+                            && !this
+                                .libraries
+                                .iter()
+                                .any(|library| library["id"] == item["libraryId"])
+                    };
+                    if this.workspace != workspace || batch.iter().any(removed) {
+                        return;
+                    }
+                    let media = [this.media.as_slice(), &batch].concat();
+                    this.save_media_edit(Some(media), None, cx, move |this, cx| {
+                        this.refresh(cx);
+                        this.place_new_items(audio, &ids, below, &earlier, cx);
+                        let _ = saved.send(());
+                    });
+                });
+                if started.is_err() || wait.await.is_err() {
+                    return;
+                }
             }
-        });
+        })
+        .detach();
     }
     /// The last selected item of the open playlist, else the one clicked last.
     pub(super) fn active_item(&self, audio: bool) -> Option<String> {
@@ -1407,11 +1450,13 @@ impl MediaBin {
             .map(str::to_owned)
     }
     /// Moves items that were just saved below `active` and selects them, so the next addition goes below them.
+    /// `earlier` items of the same import stay selected; when the user selected something else, that stays.
     pub(super) fn place_new_items(
         &mut self,
         audio: bool,
         ids: &[String],
         active: Option<String>,
+        earlier: &[String],
         cx: &mut Context<Self>,
     ) {
         let rows = if audio { &self.audio_rows } else { &self.rows };
@@ -1435,11 +1480,21 @@ impl MediaBin {
                 (&active, true),
             )
         });
-        if audio {
-            self.audio_item_selection.select_all(ids.to_vec());
-        } else {
-            self.graphics_selected = ids.iter().cloned().collect();
-            self.graphics_anchor = ids.last().cloned();
+        let selected = |id: &String| {
+            if audio {
+                self.audio_item_selection.contains(id)
+            } else {
+                self.graphics_selected.contains(id)
+            }
+        };
+        if earlier.iter().all(selected) {
+            let selection = [earlier, ids].concat();
+            if audio {
+                self.audio_item_selection.select_all(selection);
+            } else {
+                self.graphics_selected = selection.into_iter().collect();
+                self.graphics_anchor = ids.last().cloned();
+            }
         }
         if let Some((media, libraries)) = moved {
             self.stage_media_edit(Some(media), Some(libraries), cx);

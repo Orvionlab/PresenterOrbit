@@ -559,7 +559,7 @@ impl MediaBin {
         }
     }
     /// Adds folders from disk as playlists at `place`, or else below the active library.
-    /// Media of the other type get a playlist at the end of their own tree.
+    /// Media of the other type get a playlist at the end of their own tree. The playlists show first and fill up.
     pub(super) fn import_folders(
         &mut self,
         paths: Vec<std::path::PathBuf>,
@@ -607,14 +607,19 @@ impl MediaBin {
                     let libraries = orbit_host::plan_media_library_move(
                         &libraries, &ids, &target, placement, kind,
                     )?;
-                    Ok((libraries, [this.media.as_slice(), &items].concat(), ids))
+                    Ok((libraries, items, ids))
                 });
                 match planned {
-                    Ok((libraries, media, ids)) => {
-                        this.save_media_edit(Some(media), Some(libraries), cx, move |this, cx| {
+                    Ok((libraries, items, ids)) => {
+                        this.save_media_edit(None, Some(libraries), cx, move |this, cx| {
+                            this.refresh(cx);
                             if let Some(id) = ids.first() {
                                 this.select_new_library(id, audio, cx);
                             }
+                            let (sounds, graphics) =
+                                items.into_iter().partition(|item| item["type"] == "audio");
+                            this.import_media(false, graphics, None, cx);
+                            this.import_media(true, sounds, None, cx);
                         });
                     }
                     Err(error) => this.runtime.status.update(cx, |status, cx| {

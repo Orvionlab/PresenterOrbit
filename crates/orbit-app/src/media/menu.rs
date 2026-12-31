@@ -120,7 +120,7 @@ impl MediaBin {
         });
         self.save_media_edit(combined, None, cx, move |this, cx| {
             this.refresh(cx);
-            this.place_new_items(audio, &copies, active, cx);
+            this.place_new_items(audio, &copies, active, &[], cx);
             if !backgrounds.is_empty() {
                 let mut combined = this.backgrounds.clone();
                 combined.extend(backgrounds);
@@ -261,9 +261,8 @@ impl MediaBin {
                         .collect::<Vec<_>>()
                 ));
                 source["id"] = json!(uuid::Uuid::new_v4().to_string());
-                media.push(source);
                 if !self.edits_blocked() && !self.workspace.is_empty() {
-                    self.add_media(media, cx);
+                    self.add_media(vec![source], cx);
                 }
                 return;
             }

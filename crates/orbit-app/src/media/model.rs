@@ -13,6 +13,26 @@ pub fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value[key].as_str().unwrap_or_default()
 }
 
+/// Groups new items into saves: small files share one, a large video gets its own.
+pub fn import_batches(items: Vec<Value>) -> Vec<Vec<Value>> {
+    const BATCH_BYTES: u64 = 32 * 1024 * 1024;
+    let mut batches: Vec<Vec<Value>> = vec![];
+    let mut size = 0;
+    for item in items {
+        // An unreadable file counts as empty here; saving it reports the error.
+        let bytes = std::fs::metadata(text(&item, "sourcePath")).map_or(0, |file| file.len());
+        size += bytes;
+        match batches.last_mut() {
+            Some(batch) if size <= BATCH_BYTES => batch.push(item),
+            _ => {
+                batches.push(vec![item]);
+                size = bytes;
+            }
+        }
+    }
+    batches
+}
+
 pub fn selection<'a>(
     media: &'a [Value],
     libraries: &[Value],
