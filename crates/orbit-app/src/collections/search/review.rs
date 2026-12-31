@@ -940,7 +940,8 @@ impl Review {
             .collect();
         self.update_size(self.draft.size);
         let sections = presentation_sections(&self.item());
-        if !order.is_empty() {
+        // An order equal to the master needs no arrangement of its own.
+        if !order.is_empty() && !order.iter().copied().eq(1..=sections.len()) {
             self.active = uuid::Uuid::new_v4().to_string();
             self.orders.push(Arrangement {
                 id: self.active.clone(),

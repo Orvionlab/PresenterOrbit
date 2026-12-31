@@ -319,10 +319,14 @@ fn create_presentation(
     });
     match (input.slides, input.lyric_result_id) {
         (Some(slides), None) => {
-            mutation["slideContents"] =
-                json!(slides.iter().map(|slide| &slide.text).collect::<Vec<_>>());
-            mutation["slideNotes"] =
-                json!(slides.iter().map(|slide| &slide.notes).collect::<Vec<_>>());
+            let slides = slides
+                .into_iter()
+                .map(|slide| {
+                    let (text, group) = crate::lyrics::tagged(&slide.text);
+                    ((text, slide.notes), group)
+                })
+                .collect();
+            songs::group_slides(slides, input.arrangement, &mut mutation)?;
         }
         (None, Some(id)) => {
             if !read_catalog {
@@ -340,9 +344,6 @@ fn create_presentation(
     }
     if let Some(notes) = input.operator_notes {
         mutation["operatorNotes"] = json!(notes);
-    }
-    if let Some(arrangement) = input.arrangement {
-        mutation["arrangement"] = arrangement;
     }
     if matches!(input.layer, Some(Layer::Announcements)) {
         mutation["destination"] = json!("announcements");

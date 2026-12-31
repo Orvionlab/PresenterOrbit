@@ -4080,10 +4080,15 @@ fn prepare_presentation_document(
                     .ok_or("Arrangement slide numbers must refer to slides in the presentation.")
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let id = Uuid::new_v4().to_string();
-        item["arrangements"] = json!([{"id":id,"name":name,"sectionIds":section_ids}]);
-        item["selectedArrangementId"] = json!(id);
-        Some(id)
+        // The master already plays this order.
+        if section_ids.iter().copied().eq(&sections) {
+            None
+        } else {
+            let id = Uuid::new_v4().to_string();
+            item["arrangements"] = json!([{"id":id,"name":name,"sectionIds":section_ids}]);
+            item["selectedArrangementId"] = json!(id);
+            Some(id)
+        }
     } else {
         None
     };

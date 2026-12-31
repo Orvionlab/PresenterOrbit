@@ -252,7 +252,7 @@ Choose a result by title, artist and source. If needed, review the text with
 With **Create presentations** enabled too, pass the chosen `lyricResultId`
 to `create_presentation` in place of `slides` and `arrangement`. Orbit uses
 the song search editor's four-line default, groups verses and choruses,
-preserves repeated sections in playback order and saves title and artist
+saves an arrangement when sections repeat and saves title and artist
 credits. The library, layout, dimensions, title and optional playlist work
 the same as for custom slides.
 
@@ -263,12 +263,19 @@ To create a presentation, use the
 `themeLayoutId`, and supply a title, width, height, and a `slides` array with
 one `text` value per slide. Dimensions are whole pixels from 1 to 16384.
 
+Start a slide with a section tag such as `[Verse 1]`, `[Pre-Chorus]` or
+`[Chorus]` to put it and the following untagged slides in that group. Orbit
+removes the tag from the text. Repeated sections are saved once and played
+through an arrangement named `Default`.
+
 Optional fields include `notes` on each slide, `operatorNotes` for the whole
 presentation, and `layer` with `slides` (default) or `announcements`.
 `playlistId` appends the presentation to the end of an existing playlist.
 To save a named arrangement, supply `arrangement` with a `name` and a
 one-based `slideOrder` such as `[2, 1, 2]`. The arrangement becomes the
 selected order and is assigned to the new playlist entry when requested.
+The slides of a tagged section must stay together in `slideOrder`. An order
+equal to the master is not saved, and `arrangementId` is then `null`.
 Orbit validates the options together before saving and keeps the current
 output selection.
 

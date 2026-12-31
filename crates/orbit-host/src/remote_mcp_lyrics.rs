@@ -126,3 +126,68 @@ pub(super) fn prepare(
     mutation["ccli"] = json!({"title":track.track_name,"artistCredits":track.artist_name});
     Ok(())
 }
+
+type NotedSlide = ((String, Option<String>), Option<String>);
+
+/// Tagged slides form groups. Repeated sections are saved once and played through an arrangement.
+pub(super) fn group_slides(
+    slides: Vec<NotedSlide>,
+    supplied: Option<Value>,
+    mutation: &mut Value,
+) -> Result<(), String> {
+    let mut arranged = supplied;
+    let slides = if slides.iter().any(|(_, group)| group.is_some()) {
+        // Untagged slides before the first tag stay separate sections.
+        let ungrouped = slides
+            .iter()
+            .take_while(|(_, group)| group.is_none())
+            .count();
+        let (intro, tagged) = slides.split_at(ungrouped);
+        let (master, order) = arrangement(tagged);
+        // The slide numbers of each section as supplied, with its section number in the master.
+        let mut runs: Vec<_> = (1..=ungrouped).map(|n| (n..n + 1, n)).collect();
+        let mut start = ungrouped + 1;
+        for (section, number) in tagged.chunk_by(|_, next| next.1.is_none()).zip(order) {
+            runs.push((start..start + section.len(), ungrouped + number));
+            start += section.len();
+        }
+        let sections = match &arranged {
+            Some(value) => section_order(&value["slideOrder"], &runs)?,
+            None => runs.iter().map(|(_, number)| *number).collect(),
+        };
+        arranged.get_or_insert_with(|| json!({"name":"Default"}))["slideOrder"] = json!(sections);
+        [intro, &master].concat()
+    } else {
+        slides
+    };
+    let (contents, groups): (Vec<_>, Vec<_>) = slides.into_iter().unzip();
+    let (contents, notes): (Vec<_>, Vec<_>) = contents.into_iter().unzip();
+    mutation["slideContents"] = json!(contents);
+    mutation["slideNotes"] = json!(notes);
+    mutation["slideGroups"] = json!(groups);
+    if let Some(value) = arranged {
+        mutation["arrangement"] = value;
+    }
+    Ok(())
+}
+
+fn section_order(
+    order: &Value,
+    runs: &[(std::ops::Range<usize>, usize)],
+) -> Result<Vec<usize>, String> {
+    let order: Vec<usize> = serde_json::from_value(order.clone())
+        .map_err(|_| "Arrangement slideOrder must contain slide numbers.")?;
+    let mut rest = order.as_slice();
+    let mut sections = Vec::new();
+    while let Some(first) = rest.first() {
+        let (range, number) = runs
+            .iter()
+            .find(|(range, _)| {
+                range.start == *first && rest.iter().copied().take(range.len()).eq(range.clone())
+            })
+            .ok_or("Arrangement slideOrder must keep all slides of a tagged section together.")?;
+        sections.push(*number);
+        rest = &rest[range.len()..];
+    }
+    Ok(sections)
+}

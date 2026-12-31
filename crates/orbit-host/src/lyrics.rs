@@ -222,34 +222,66 @@ impl Track {
 
 pub type Slide = (String, Option<String>);
 
-fn heading(line: &str) -> Option<String> {
-    let label = line
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .or_else(|| line.strip_suffix(':'))?;
+// Returns the group and any lyrics behind the tag, as in "[Pre-Chorus] Holy".
+fn heading(line: &str) -> Option<(String, &str)> {
+    let (label, rest) = match line.strip_prefix('[') {
+        Some(tag) => tag.split_once(']')?,
+        None => (line.strip_suffix(':')?, ""),
+    };
     let label = label
-        .split(':')
+        .split([':', '(', ','])
         .next()?
-        .trim()
-        .to_lowercase()
-        .replace([' ', '-'], "");
+        .split(" - ")
+        .next()?
+        .to_lowercase();
+    let words = label
+        .split_whitespace()
+        .filter(|word| !repeat(word) && !matches!(*word, "final" | "last"));
+    let label: String = words
+        .flat_map(str::chars)
+        .filter(|c| c.is_alphanumeric())
+        .collect();
     let base = label.trim_end_matches(|c: char| c.is_ascii_digit());
     let suffix = &label[base.len()..];
     let group = match base {
         "verse" | "vers" | "couplet" => "verse",
-        "chorus" | "refrein" => "chorus",
+        "chorus" | "refrein" | "refrain" | "hook" => "chorus",
         "prechorus" | "prerefrein" => "prechorus",
         "bridge" | "brug" => "bridge",
         "intro" => "intro",
         "outro" | "ending" | "slot" => "ending",
-        "tag" => "tag",
+        "tag" | "postchorus" => "tag",
+        "interlude" | "instrumental" | "solo" | "break" => "interlude",
+        "vamp" => "vamp",
+        "turnaround" => "turnaround",
         _ => return None,
     };
+    let rest = rest.trim();
+    let rest = if repeat(rest) { "" } else { rest };
     Some(if suffix.is_empty() {
-        group.to_owned()
+        (group.to_owned(), rest)
     } else {
-        format!("{group}-{suffix}")
+        (format!("{group}-{suffix}"), rest)
     })
+}
+
+// "x2", "2x" or "(x2)"
+fn repeat(word: &str) -> bool {
+    let word = word.trim_matches(['(', ')']).to_lowercase();
+    word.strip_prefix(['x', '×'])
+        .or_else(|| word.strip_suffix(['x', '×']))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Takes a section tag off the start of a slide's text.
+pub fn tagged(text: &str) -> (String, Option<String>) {
+    let start = text.trim_start();
+    let (line, body) = start.split_once('\n').unwrap_or((start, ""));
+    match heading(line.trim()) {
+        Some((group, "")) => (body.trim_start().to_owned(), Some(group)),
+        Some((group, rest)) => (format!("{rest}\n{body}").trim_end().to_owned(), Some(group)),
+        None => (text.to_owned(), None),
+    }
 }
 
 // A blank line splits a slide. After a heading, the group continues until the next heading.
@@ -266,8 +298,11 @@ pub fn split(text: &str, limit: usize, auto: bool) -> Vec<Slide> {
         if !lines.is_empty() {
             paragraphs.push((header.take(), std::mem::take(&mut lines)));
         }
-        if next.is_some() {
-            header = next;
+        if let Some((group, rest)) = next {
+            header = Some(group);
+            if !rest.is_empty() {
+                lines.push(rest);
+            }
         }
     }
     let mut counts = std::collections::HashMap::new();
@@ -310,7 +345,9 @@ pub fn split(text: &str, limit: usize, auto: bool) -> Vec<Slide> {
 
 // The creation API numbers sections from one, in order of first appearance.
 // Compare entire sections so two choruses sharing just their first slide stay distinct.
-pub fn arrangement(slides: &[Slide]) -> (Vec<Slide>, Vec<usize>) {
+pub fn arrangement<T: Clone + Eq + std::hash::Hash>(
+    slides: &[(T, Option<String>)],
+) -> (Vec<(T, Option<String>)>, Vec<usize>) {
     use std::collections::{HashMap, HashSet};
     let mut master = Vec::new();
     let mut order = Vec::new();

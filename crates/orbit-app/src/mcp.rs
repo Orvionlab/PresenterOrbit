@@ -292,7 +292,7 @@ fn tools() -> Vec<Value> {
     }));
     tools.push(json!({
         "name":"create_presentation",
-        "description":"Save a new presentation with a theme layout, resolution, and either slides or a lyricResultId from search_lyrics. Online songs automatically generate grouped slides and an arrangement. Append it to an existing playlist when requested. Requires the Create presentations permission.",
+        "description":"Save a new presentation with a theme layout, resolution, and either slides or a lyricResultId from search_lyrics. Online songs automatically generate grouped slides, plus an arrangement when sections repeat. For custom song slides, start the first slide of each section with a tag such as [Verse 1] or [Pre-Chorus]; Orbit turns the tag into a group. Append it to an existing playlist when requested. Requires the Create presentations permission.",
         "annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":true},
         "inputSchema":{
             "type":"object", "additionalProperties":false,
@@ -311,7 +311,7 @@ fn tools() -> Vec<Value> {
                 "lyricResultId":{"type":"string","description":"Use a search_lyrics result instead of slides and arrangement. Requires Read workspace catalog."},
                 "slides":{"type":"array","minItems":1,"items":{
                     "type":"object","additionalProperties":false,"required":["text"],
-                    "properties":{"text":{"type":"string"},"notes":{"type":"string"}}
+                    "properties":{"text":{"type":"string","description":"Slide text. A section tag such as [Chorus] on the first line sets the group for this and the following untagged slides and is removed from the text."},"notes":{"type":"string"}}
                 }},
                 "playlistId":{"type":"string","description":"Existing playlist ID from list_playlists. Appends at the end."},
                 "operatorNotes":{"type":"string"},
@@ -319,7 +319,7 @@ fn tools() -> Vec<Value> {
                 "arrangement":{"type":"object","additionalProperties":false,"required":["name","slideOrder"],
                     "properties":{
                         "name":{"type":"string","minLength":1},
-                        "slideOrder":{"type":"array","minItems":1,"items":{"type":"integer","minimum":1},"description":"One-based slide numbers in playback order. Numbers may repeat."}
+                        "slideOrder":{"type":"array","minItems":1,"items":{"type":"integer","minimum":1},"description":"One-based slide numbers in playback order. Numbers may repeat. Keep the slides of a tagged section together. An order equal to the master is not saved."}
                     }
                 }
             }
