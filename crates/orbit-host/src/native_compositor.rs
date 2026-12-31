@@ -445,6 +445,8 @@ fn slide_still_content(slide: &Value, background: &Value) -> Result<Value, Strin
         return Err("Slide stills require a slide object.".into());
     }
     let mut content = json!({ "backgroundCss": "#000000", "presentationThemeSlide": slide });
+    // A still represents the whole slide, including objects that build in later.
+    content["presentationThemeSlide"]["ignoreBuilds"] = json!(true);
     if let Some(fields) = background.as_object() {
         content
             .as_object_mut()

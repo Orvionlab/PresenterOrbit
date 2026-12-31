@@ -19,7 +19,7 @@ fn on_ruler(p: Point) -> bool {
 }
 
 /// Both canvas and miniature use slide-relative geometry and the same cached images.
-pub(super) fn slide_planes(view: &SlideCanvas, selector: &'static str) -> impl IntoElement {
+fn slide_planes(view: &SlideCanvas) -> impl IntoElement {
     let layers = div().relative().size_full().overflow_hidden();
     if !view.planes {
         return layers.child(view.frames[0].clone());
@@ -43,7 +43,7 @@ pub(super) fn slide_planes(view: &SlideCanvas, selector: &'static str) -> impl I
         };
         div()
             .absolute()
-            .debug_selector(move || format!("{selector}-{index}"))
+            .debug_selector(move || format!("canvas-plane-{index}"))
             .left(gpui::relative(position.x))
             .top(gpui::relative(position.y))
             .w(gpui::relative(scale.x))
@@ -112,7 +112,7 @@ impl Element for Surface {
                 };
                 content.child(crate::media::transparency_background(id, cx))
             });
-        content = content.child(slide_planes(view, "canvas-plane"));
+        content = content.child(slide_planes(view));
         content = content.children(super::guides::overlay(view, cx));
         let mut root = div()
             .relative()

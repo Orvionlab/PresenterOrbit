@@ -59,7 +59,16 @@ struct SlideRename {
 
 type Tiles = Rc<RefCell<HashMap<(Lane, usize), Bounds<Pixels>>>>;
 /// The content and live state a thumbnail was made from.
-type ThumbGeneration = (u64, u64, Option<u64>, Option<*const Value>, Value);
+type ThumbGeneration = (
+    u64,
+    u64,
+    Option<u64>,
+    Option<*const Value>,
+    Value,
+    Option<OpenSlide>,
+);
+/// The slide on the canvas, which may be ahead of the workspace, and its linked file texts.
+type OpenSlide = (Arc<Value>, Arc<Value>);
 /// A thumbnail's generation, its preview, and the slide's aspect ratio.
 type Thumb = (ThumbGeneration, Entity<Preview>, f32);
 
@@ -377,7 +386,7 @@ impl SlideCanvas {
         }
     }
 
-    /// A still for an inactive slide. An unchanged slide keeps its bitmap through the content hash in the key.
+    /// A still for a slide. An unchanged slide keeps its bitmap through the content hash in the key.
     fn thumb(
         &mut self,
         owner: &str,
@@ -388,6 +397,13 @@ impl SlideCanvas {
         if cfg!(test) {
             return None;
         }
+        let open = (self.document.is_some() && owner == self.theme_id && slide == self.slide_id)
+            .then(|| {
+                (
+                    self.slide.clone(),
+                    self.runtime.text_files.read(cx).entries.clone(),
+                )
+            });
         let content = self.runtime.content.read(cx);
         // An inspector edit changes the slide before the workspace save advances items_generation.
         let preview_revision = self
@@ -406,6 +422,7 @@ impl SlideCanvas {
                 .as_ref()
                 .map(Arc::as_ptr),
             self.runtime.output.read(cx).live["liveVideoInputId"].clone(),
+            open.clone(),
         );
         let workspace = content.workspace_path.clone();
         let key = format!("{owner}:{slide}");
@@ -415,7 +432,11 @@ impl SlideCanvas {
                 return Some((preview.clone(), *aspect));
             }
         }
-        let document = self.thumb_document(owner, slide, cx)?;
+        let mut document = self.thumb_document(owner, slide, cx)?;
+        if let Some((slide, texts)) = &open {
+            document = (**slide).clone();
+            crate::state::text_files::overlay(&mut document, texts);
+        }
         let slide_size = geometry::slide_size(&document);
         let size = FrameSize {
             width: slide_size.x.ceil() as u32,
@@ -942,19 +963,11 @@ impl SlideCanvas {
         let selected = active
             || (self.kind == DocumentKind::Slide && self.editor.rows.slide_selection.contains(&id));
         let disabled = self.slide_disabled(&id, cx);
-        let (preview, aspect, matte) = if active && self.raster_ready {
-            let size = self.view.slide;
-            (
-                Some(super::surface::slide_planes(self, "active-thumb-plane").into_any_element()),
-                size.x / size.y,
-                orbit_host::native_compositor::opaque_canvas_matte(&self.slide, self.render_kind()),
-            )
-        } else {
-            match self.thumb(owner, &id, cx) {
-                Some((preview, aspect)) => (Some(preview.into_any_element()), aspect, None),
-                None => (None, 16. / 9., None),
-            }
-        };
+        let (preview, aspect) = self
+            .thumb(owner, &id, cx)
+            .map_or((None, 16. / 9.), |(preview, aspect)| {
+                (Some(preview.into_any_element()), aspect)
+            });
         let (before, after) = self.row_marker(Lane::Slides, index, count);
         let dragging = self.row_drag_state(Lane::Slides, index);
         let weak = cx.weak_entity();
@@ -1058,15 +1071,10 @@ impl SlideCanvas {
                             .child(crate::theme_picker::fit_thumbnail(
                                 aspect,
                                 div()
-                                    .when_some(matte, |el, color| {
-                                        el.bg(orbit_ui::color::opaque_rgb24(color))
-                                    })
-                                    .when(matte.is_none(), |el| {
-                                        el.child(crate::media::transparency_background(
-                                            &format!("{id_prefix}-{owner}"),
-                                            cx,
-                                        ))
-                                    })
+                                    .child(crate::media::transparency_background(
+                                        &format!("{id_prefix}-{owner}"),
+                                        cx,
+                                    ))
                                     .children(preview.map(|preview| {
                                         div().absolute().size_full().child(preview)
                                     })),

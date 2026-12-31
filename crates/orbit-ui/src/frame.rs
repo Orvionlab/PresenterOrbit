@@ -224,12 +224,23 @@ impl Render for FrameView {
                 if let Some(source) = source.filter(|_| !stretch) {
                     let shrink = (f32::from(bounds.size.width) / source.width as f32)
                         .min(f32::from(bounds.size.height) / source.height as f32);
+                    // Whole device pixels at every scroll position, so the bitmap is never resampled.
+                    // Less than a pixel of letterbox is filled instead of leaving a gap.
+                    let pixel = gpui::px(1. / window.scale_factor());
+                    let whole = |available: Pixels, length: u32| {
+                        let length = gpui::px(length as f32 * shrink);
+                        if available - length < pixel {
+                            available
+                        } else {
+                            window.pixel_snap(length)
+                        }
+                    };
                     let fitted = gpui::size(
-                        gpui::px(source.width as f32 * shrink),
-                        gpui::px(source.height as f32 * shrink),
+                        whole(bounds.size.width, source.width),
+                        whole(bounds.size.height, source.height),
                     );
-                    bounds.origin.x += (bounds.size.width - fitted.width) / 2.;
-                    bounds.origin.y += (bounds.size.height - fitted.height) / 2.;
+                    bounds.origin.x += window.pixel_snap((bounds.size.width - fitted.width) / 2.);
+                    bounds.origin.y += window.pixel_snap((bounds.size.height - fitted.height) / 2.);
                     bounds.size = fitted;
                 }
                 let scale_factor = window.scale_factor();
