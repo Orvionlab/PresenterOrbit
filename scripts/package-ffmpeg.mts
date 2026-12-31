@@ -109,7 +109,12 @@ async function verifyFfmpegSource(sourceDirectory: string) {
   }
 }
 
-export function verifyBinaryArchitecture(binary: Buffer, platform: Platform, architecture: Architecture) {
+export function verifyBinaryArchitecture(
+  binary: Buffer,
+  platform: Platform,
+  architecture: Architecture,
+  name = "FFmpeg",
+) {
   if (platform === "windows") {
     if (binary.toString("ascii", 0, 2) !== "MZ") throw new Error("FFmpeg must be a PE executable.");
     const header = binary.readUInt32LE(0x3c);
@@ -120,12 +125,13 @@ export function verifyBinaryArchitecture(binary: Buffer, platform: Platform, arc
       throw new Error("FFmpeg PE architecture does not match the package architecture.");
   } else if (platform === "linux") {
     if (
+      binary.length < 20 ||
       binary.readUInt32BE(0) !== 0x7f454c46 ||
       binary[4] !== 2 ||
       binary[5] !== 1 ||
       binary.readUInt16LE(18) !== (architecture === "x64" ? 62 : 183)
     )
-      throw new Error("FFmpeg ELF architecture does not match the package architecture.");
+      throw new Error(`${name} ELF architecture does not match the package architecture.`);
   } else if (
     binary.readUInt32LE(0) !== 0xfeedfacf ||
     binary.readUInt32LE(4) !== (architecture === "x64" ? 0x01000007 : 0x0100000c)

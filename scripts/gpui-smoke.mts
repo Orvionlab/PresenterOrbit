@@ -1,6 +1,6 @@
 // Starts a packaged GPUI application (an unpacked portable folder, or any folder with the executable) against a
 // private data directory and checks that it stays up, with its bundled files next to it.
-// Usage: node scripts/gpui-smoke.mts --dir <folder with "Presenter Orbit[.exe]"> [--workspace <workspace.sqlite3>] [--seconds 15]
+// Usage: node scripts/gpui-smoke.mts --dir <executable folder or macOS .app> [--workspace <workspace.sqlite3>] [--seconds 15]
 // The data directory is a new temporary folder, so the user's settings are never read or written.
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
@@ -14,24 +14,27 @@ if (!directory)
   throw new Error("Usage: gpui-smoke.mts --dir <folder> [--workspace <workspace.sqlite3>] [--seconds 15]");
 const seconds = Number(option("--seconds") ?? 15);
 const windows = process.platform === "win32";
-const executable = resolve(directory, windows ? "Presenter Orbit.exe" : "presenter-orbit");
-const extension = windows ? ".exe" : "";
+const macos = process.platform === "darwin";
+const root = resolve(directory);
+const bin = macos && root.endsWith(".app") ? join(root, "Contents", "MacOS") : root;
+const resources = macos ? join(bin, "..", "Resources") : bin;
+const executable = join(bin, windows ? "Presenter Orbit.exe" : macos ? "Presenter Orbit" : "presenter-orbit");
+const ffmpeg = join(bin, windows ? "ffmpeg.exe" : "ffmpeg");
 
 const required = [
   executable,
-  join(directory, "orbit-video." + (windows ? "dll" : process.platform === "darwin" ? "dylib" : "so")),
-  join(directory, "resources", "Sample Content", "Themes", "index.json"),
-  join(directory, "THIRD-PARTY-NOTICES.txt"),
-  join(directory, "LICENSE"),
-  ...(process.platform === "linux" ? [] : [join(directory, `ffmpeg${extension}`), join(directory, "ffmpeg-source")]),
+  join(bin, "orbit-video." + (windows ? "dll" : macos ? "dylib" : "so")),
+  join(resources, "resources", "Sample Content", "Themes", "index.json"),
+  join(resources, "THIRD-PARTY-NOTICES.txt"),
+  join(resources, "LICENSE"),
+  ffmpeg,
+  join(resources, "ffmpeg-source"),
 ];
 const missing = required.filter((path) => !existsSync(path));
 if (missing.length) throw new Error(`Package files are missing:\n${missing.join("\n")}`);
-if (process.platform !== "linux") {
-  const version = spawnSync(join(directory, `ffmpeg${extension}`), ["-version"], { encoding: "utf8" });
-  if (version.status !== 0 || !version.stdout.startsWith("ffmpeg version"))
-    throw new Error("The bundled ffmpeg does not run.");
-}
+const version = spawnSync(ffmpeg, ["-version"], { encoding: "utf8" });
+if (version.status !== 0 || !version.stdout.startsWith("ffmpeg version"))
+  throw new Error("The bundled ffmpeg does not run.");
 
 const data = mkdtempSync(join(tmpdir(), "orbit-gpui-smoke-"));
 const child = spawn(

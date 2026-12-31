@@ -1,7 +1,8 @@
 // The macOS and Linux halves of scripts/package-gpui.mts. Written but untested on those systems.
 import { chmod, cp, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { verifyMacAdHocBundle, verifyOsSignature } from "./os-code-signing.mts";
+import { createInterface } from "node:readline/promises";
+import { verifyMacAdHocBundle, verifyMacDiskImage, verifyOsSignature } from "./os-code-signing.mts";
 import { preparePackageFfmpeg, verifyBundledFfmpeg } from "./package-ffmpeg.mts";
 
 const bridgeName = "Presenter Orbit - MCP bridge";
@@ -28,6 +29,18 @@ type Context = {
 };
 
 // ---------------------------------------------------------------- macOS (untested)
+
+async function confirmNotarization(submission: string, payload: string) {
+  const terminal = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    console.log(`In another terminal, submit with xcrun notarytool submit --wait: ${submission}`);
+    console.log(`After acceptance, run xcrun stapler staple on: ${payload}`);
+    if ((await terminal.question("Type 'stapled' to verify and continue: ")).trim() !== "stapled")
+      throw new Error("Manual notarization was not confirmed.");
+  } finally {
+    terminal.close();
+  }
+}
 
 export async function packageMacos(context: Context) {
   const {
@@ -62,7 +75,7 @@ export async function packageMacos(context: Context) {
   await writeFile(join(contents, "Info.plist"), plist);
 
   const entitlements = join(packaging, "macos", "Entitlements.plist");
-  const identity = osSigning ? process.env.APPLE_SIGNING_IDENTITY! : "-";
+  const identity = osSigning?.signer ?? "-";
   await run("codesign", [
     "--force",
     "--deep",
@@ -73,15 +86,24 @@ export async function packageMacos(context: Context) {
     ...(osSigning ? ["--options", "runtime", "--timestamp"] : []),
     app,
   ]);
-  if (osSigning) await verifyOsSignature("macos", app, osSigning.signer);
-  else await verifyMacAdHocBundle(app);
+  if (osSigning) {
+    const submission = join(staging, "notarization.zip");
+    await run("ditto", ["-c", "-k", "--keepParent", app, submission]);
+    await confirmNotarization(submission, app);
+    await verifyOsSignature("macos", app, osSigning.signer);
+  } else await verifyMacAdHocBundle(app);
 
   const dmgRoot = join(staging, "dmg");
   await mkdir(dmgRoot, { recursive: true });
-  await cp(app, join(dmgRoot, `${productName}.app`), { recursive: true, verbatimSymlinks: true });
+  await run("ditto", [app, join(dmgRoot, `${productName}.app`)]);
   await symlink("/Applications", join(dmgRoot, "Applications"));
   const dmg = join(outputRoot, `${productName}_${version}_${architecture}.dmg`);
   await run("hdiutil", ["create", "-volname", productName, "-srcfolder", dmgRoot, "-ov", "-format", "UDZO", dmg]);
+  if (osSigning) {
+    await run("codesign", ["--sign", identity, "--timestamp", dmg]);
+    await confirmNotarization(dmg, dmg);
+  }
+  await verifyMacDiskImage(dmg, osSigning?.signer);
   await record(dmg);
   if (updater) {
     const archive = join(outputRoot, `${productName}.app.tar.gz`);

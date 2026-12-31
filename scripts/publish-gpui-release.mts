@@ -137,14 +137,33 @@ function compareVersions(left: string, right: string) {
   return aParts.length - bParts.length;
 }
 
+function releaseFiles(target: keyof typeof targets, version: string) {
+  const product = `Presenter-Orbit_${version}`;
+  switch (target) {
+    case "windows-x64": {
+      const updater = `${product}_x64-setup.exe`;
+      return { updater, downloads: [updater, `${product}_x64-portable.zip`] };
+    }
+    case "linux-x64": {
+      const updater = `${product}_x64.AppImage`;
+      return { updater, downloads: [updater, `presenter-orbit_${version}_amd64.deb`] };
+    }
+    case "macos-arm64":
+    case "macos-x64":
+      return { updater: "Presenter-Orbit.app.tar.gz", downloads: [`${product}_${target.slice("macos-".length)}.dmg`] };
+  }
+}
+
 const assets = [];
 const feeds = [];
 for (const target of Object.keys(targets) as (keyof typeof targets)[]) {
   const platform = targets[target];
   const output = join(directory, `release-package-${target}`);
   const downloads = (await readdir(output)).filter((file) => /\.(?:exe|zip|dmg|AppImage|deb)$/u.test(file));
-  const expected = target.startsWith("windows") ? 2 : target.startsWith("macos") ? 1 : 2;
-  if (downloads.length !== expected) throw new Error(`Missing release downloads for ${target}.`);
+  const expected = releaseFiles(target, version);
+  const names = new Map(downloads.map((name) => [name.replaceAll(" ", "-"), name]));
+  if (downloads.length !== expected.downloads.length || expected.downloads.some((name) => !names.has(name)))
+    throw new Error(`Expected ${expected.downloads.join(", ")} for ${target}. Found ${downloads.join(", ")}.`);
 
   const manifest = join(output, "updates", target, "latest.json");
   const feed = JSON.parse(await readFile(manifest, "utf8"));
@@ -154,15 +173,14 @@ for (const target of Object.keys(targets) as (keyof typeof targets)[]) {
   const versionPath = `${target}/${version}`;
   const artifact = join(output, "updates", versionPath, fileName);
   if (
-    fileName !== basename(fileName) ||
+    fileName !== expected.updater ||
     entry.url !== `${baseUrl}/${versionPath}/${encodeURIComponent(fileName)}` ||
     entry.signature !== (await readFile(`${artifact}.sig`, "utf8")).trim()
   )
     throw new Error(`Update artifact does not match the manifest for ${target}.`);
   const bytes = await readFile(artifact);
   verifySignature(bytes, entry.signature);
-  const downloadName = downloads.find((name) => name.replaceAll(" ", "-") === fileName);
-  if (downloadName && !bytes.equals(await readFile(join(output, downloadName)))) {
+  if (!target.startsWith("macos-") && !bytes.equals(await readFile(join(output, names.get(fileName)!)))) {
     throw new Error(`GitHub and updater downloads differ for ${target}.`);
   }
 

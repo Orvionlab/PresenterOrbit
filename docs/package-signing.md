@@ -12,7 +12,7 @@ Packaging checks the application seal with `codesign --verify --deep --strict`, 
 
 Use `npm run package:gpui:macos -- --os-signed` when Developer ID distribution is wanted. Set `APPLE_SIGNING_IDENTITY` to the full `Developer ID Application: ... (TEAMID)` identity and install the associated private key in the build host's keychain. Configure credentials through the build environment, never source files or command arguments containing secrets.
 
-The script signs with the hardened runtime and a timestamp and verifies the expected authority and identifier. Notarization is not scripted: run `xcrun notarytool submit ... --wait` and `xcrun stapler staple` on the app and the DMG (Apple: [Notarizing macOS software before distribution](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)), then repeat the Gatekeeper check. This mode never substitutes an ad-hoc build when the requirements fail.
+The script signs with the hardened runtime and a timestamp and verifies the expected authority and identifier. Notarization is manual: the script needs an interactive terminal and pauses for the app and again for the DMG. At each pause, run the `xcrun notarytool submit ... --wait` and `xcrun stapler staple` steps it prints in another terminal (Apple: [Notarizing macOS software before distribution](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)), then type `stapled`. The script checks the stapled ticket and Gatekeeper acceptance before it continues. This mode never substitutes an ad-hoc build when the requirements fail.
 
 ## Optional Windows publisher signing
 

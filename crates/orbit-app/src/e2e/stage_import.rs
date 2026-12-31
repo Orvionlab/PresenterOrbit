@@ -53,8 +53,10 @@ fn propresenter_media_reaches_preview_after_reloading_the_active_workspace(
             ],
         )
         .unwrap();
-    // An import adds to the active workspace; it never drops what was already there.
-    for key in ["libraries", "library", "playlist"] {
+    // A media-only import leaves the empty presentation list alone.
+    assert_eq!(before["library"], json!([]));
+    assert_eq!(imported["workspace"]["library"], before["library"]);
+    for key in ["libraries", "playlist"] {
         let kept = imported["workspace"][key].as_array().unwrap();
         for entry in before[key].as_array().unwrap() {
             assert!(

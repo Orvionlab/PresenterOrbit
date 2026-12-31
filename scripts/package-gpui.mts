@@ -6,14 +6,14 @@
 // Without signing secrets in the environment the artifacts are unsigned, and the script says so.
 import { spawn } from "node:child_process";
 import { fileHash } from "./file-hash.mts";
-import { cp, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { cp, mkdir, open, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { packageBuildDirectory } from "./package-paths.mts";
 import { signUpdaterArtifact } from "./updater-signing.mts";
 import { packageLinux, packageMacos } from "./package-gpui-unix.mts";
-import { preparePackageFfmpeg, verifyBundledFfmpeg } from "./package-ffmpeg.mts";
+import { preparePackageFfmpeg, verifyBinaryArchitecture, verifyBundledFfmpeg } from "./package-ffmpeg.mts";
 import {
   macAdHocEnvironment,
   signWindowsPortable,
@@ -49,8 +49,13 @@ if (!platform || !["windows", "macos", "linux"].includes(platform))
   throw new Error("Usage: package-gpui.mts --platform windows|macos|linux [--x64|--arm64] [--updater] [--os-signed]");
 const hostPlatform = { win32: "windows", darwin: "macos", linux: "linux" }[process.platform];
 if (hostPlatform !== platform) throw new Error(`A ${platform} package must be built on a ${platform} machine.`);
+if (args.includes("--arm64") && args.includes("--x64")) throw new Error("Select one package architecture.");
+if (platform === "linux" && process.arch !== architecture)
+  throw new Error(`Linux packaging requires a native ${architecture} build host (got ${process.arch}).`);
 if (requireOsSigning && platform === "linux")
   throw new Error("OS code signing is supported for Windows and macOS only.");
+if (requireOsSigning && platform === "macos" && !process.stdin.isTTY)
+  throw new Error("Developer ID packaging requires an interactive terminal for manual notarization.");
 
 const cargoToml = await readFile(join(projectRoot, "Cargo.toml"), "utf8");
 const version = /\[workspace\.package\][^[]*?version\s*=\s*"([^"]+)"/u.exec(cargoToml)?.[1];
@@ -122,6 +127,17 @@ const binary = join(releaseDirectory, exeName);
 const bridge = join(releaseDirectory, platform === "windows" ? "orbit-mcp.exe" : "orbit-mcp");
 if (!(await stat(binary).catch(() => undefined))?.isFile())
   throw new Error(`The release executable is missing: ${binary}`);
+if (platform === "linux") {
+  for (const path of [binary, bridge]) {
+    const file = await open(path, "r");
+    try {
+      const { buffer, bytesRead } = await file.read(Buffer.alloc(20));
+      verifyBinaryArchitecture(buffer.subarray(0, bytesRead), platform, architecture, path);
+    } finally {
+      await file.close();
+    }
+  }
+}
 await run(process.execPath, [
   join(projectRoot, "scripts", "generate-rust-notices.mts"),
   "--out",

@@ -38,13 +38,20 @@ const harnesses: string[] = [];
 let scenarios = 0;
 for (const artifact of artifacts) {
   if (artifact.reason !== "compiler-artifact" || !artifact.profile.test || !artifact.executable) continue;
-  const list = spawnSync(artifact.executable, ["--list", "--format", "terse"], { encoding: "utf8" });
-  if (list.error) throw list.error;
-  if (list.status !== 0) throw new Error(`Could not list E2E tests: ${list.stderr}`);
+  const listTests = (...args: string[]) => {
+    const list = spawnSync(artifact.executable, ["--list", "--format", "terse", ...args], { encoding: "utf8" });
+    if (list.error) throw list.error;
+    if (list.status !== 0) throw new Error(`Could not list E2E tests: ${list.stderr}`);
+    return list.stdout.split(/\r?\n/).filter((line) => line.endsWith(": test"));
+  };
+  const ignored = listTests("--ignored");
+  const controller = artifact.target.name === "output_process";
+  if (controller ? ignored.length !== 1 || ignored[0] !== "stand_in_controller: test" : ignored.length !== 0)
+    throw new Error(
+      `Only the output_process child controller may be ignored. Found in ${artifact.target.name}: ${ignored.join(", ")}`,
+    );
   harnesses.push(artifact.executable);
-  scenarios += list.stdout
-    .split(/\r?\n/)
-    .filter((line) => line.endsWith(": test") && line !== "stand_in_controller: test").length;
+  scenarios += listTests().length - ignored.length;
 }
 if (scenarios !== 5) {
   throw new Error(

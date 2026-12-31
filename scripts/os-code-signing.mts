@@ -47,12 +47,6 @@ export function signingConfiguration(platform: SigningPlatform, env: Environment
   const signingIdentity = required(env, "APPLE_SIGNING_IDENTITY");
   if (!/^Developer ID Application: .+ \([A-Z0-9]{10}\)$/u.test(signingIdentity))
     throw new Error("macOS distribution requires a Developer ID Application signing identity.");
-  const apiNames = ["APPLE_API_ISSUER", "APPLE_API_KEY", "APPLE_API_KEY_PATH"];
-  const idNames = ["APPLE_ID", "APPLE_PASSWORD", "APPLE_TEAM_ID"];
-  const api = apiNames.some((name) => env[name]?.trim());
-  for (const name of api ? apiNames : idNames) required(env, name);
-  if (!api && !signingIdentity.endsWith(`(${env.APPLE_TEAM_ID!.trim()})`))
-    throw new Error("The Apple notarization team must match the signing identity.");
   return { signer: signingIdentity, bundle: { macOS: { signingIdentity, hardenedRuntime: true } } };
 }
 
@@ -150,6 +144,14 @@ export async function verifyOsSignature(platform: SigningPlatform, path: string,
 
 export async function verifyMacDiskImage(path: string, signer: string | undefined) {
   await runNative("hdiutil", ["verify", path]);
+  if (signer) {
+    await runNative("codesign", ["--verify", "--strict", path]);
+    const identity = await runNative("codesign", ["--display", "--verbose=4", path]);
+    if (!identity.split(/\r?\n/u).includes(`Authority=${signer}`))
+      throw new Error("The disk image signature does not match the configured Developer ID Application authority.");
+    await runNative("xcrun", ["stapler", "validate", path]);
+    await runNative("spctl", ["--assess", "--type", "open", "--context", "context:primary-signature", path]);
+  }
   const mount = await mkdtemp(join(tmpdir(), "orbit-signed-dmg-"));
   let attached = false;
   try {

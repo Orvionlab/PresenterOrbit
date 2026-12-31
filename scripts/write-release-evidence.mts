@@ -1,8 +1,11 @@
 import { fileHash } from "./file-hash.mts";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { parseArgs } from "node:util";
 
-const outputDirectory = join(process.cwd(), "dist");
+const { values } = parseArgs({ options: { out: { type: "string" } } });
+if (values.out !== undefined && !values.out.trim()) throw new Error("--out requires a package directory.");
+const outputDirectory = resolve(values.out ?? join("dist", "gpui"));
 const version = requireVersion();
 const tag = process.env.GITHUB_REF_NAME || `local-${version}`;
 const commit = process.env.GITHUB_SHA || "local-uncommitted";
