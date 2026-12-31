@@ -71,7 +71,7 @@ impl Package {
     pub fn relationships(&mut self, part: &str) -> Result<HashMap<String, Relationship>, String> {
         let (directory, name) = part.rsplit_once('/').unwrap_or(("", part));
         let rels = format!("{directory}/_rels/{name}.rels");
-        if self.0.by_name(&rels).is_err() {
+        if self.0.index_for_name(&rels).is_none() {
             return Ok(HashMap::new());
         }
         let text = self.text(&rels)?;

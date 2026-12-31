@@ -810,6 +810,15 @@ fn shape_settings_losses(layer: &Value) -> Vec<(String, String)> {
                     "Orbit runtime geometry expects normalized arrow corner coordinates from 0 through 1; the ProPresenter point is still exported".into(),
                 ))
             } else if valid
+                && shape == 10
+                && key == "arrowCorner"
+                && crate::native_compositor::double_arrow_points(value).is_none()
+            {
+                Some((
+                    "shapeSettings/arrowCorner".into(),
+                    "Orbit runtime geometry expects double-arrow corner x from 0.5 through 1 and y from 0 through 0.5. The ProPresenter point is still exported.".into(),
+                ))
+            } else if valid
                 && shape == 6
                 && (key == "innerRadius" && value.as_f64().is_some_and(|v| !(0.0..=1.0).contains(&v))
                     || key == "points" && value.as_u64().is_some_and(|v| !(3..=256).contains(&v)))

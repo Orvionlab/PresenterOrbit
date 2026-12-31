@@ -5418,9 +5418,9 @@ pub fn encode_messages(messages: &[Value], themes: &[Value]) -> Vec<u8> {
             Some("after-timers") => 2,
             _ => 0,
         };
-        if let Some(slide) = message_theme_slide(message, themes) {
+        if let Some((index, slide)) = message_theme_slide(message, themes) {
             let mut template = Vec::new();
-            put_uuid(3, &exported_slide_id(slide, 0), &mut template);
+            put_uuid(3, &exported_slide_id(slide, index), &mut template);
             if let Some(name) = slide.get("name").and_then(Value::as_str) {
                 put_string(4, name, &mut template);
             }
@@ -5446,18 +5446,19 @@ pub fn encode_messages(messages: &[Value], themes: &[Value]) -> Vec<u8> {
     document
 }
 
-fn message_theme_slide<'a>(message: &Value, themes: &'a [Value]) -> Option<&'a Value> {
+fn message_theme_slide<'a>(message: &Value, themes: &'a [Value]) -> Option<(usize, &'a Value)> {
     let theme_id = message.get("themeId").and_then(Value::as_str)?;
     let slides = themes
         .iter()
         .find(|theme| theme.get("id").and_then(Value::as_str) == Some(theme_id))?
         .get("slides")?
         .as_array()?;
+    let mut slides = slides.iter().enumerate();
     match message.get("themeSlideId").and_then(Value::as_str) {
-        Some(slide_id) => slides
-            .iter()
-            .find(|slide| slide.get("id").and_then(Value::as_str) == Some(slide_id)),
-        None => slides.first(),
+        Some(slide_id) => {
+            slides.find(|(_, slide)| slide.get("id").and_then(Value::as_str) == Some(slide_id))
+        }
+        None => slides.next(),
     }
 }
 
@@ -6340,7 +6341,7 @@ fn decode_action(fields: &[Field], index: usize) -> Value {
         }
         2 | 12 | 13 => {
             if let Some(media) = nested_field(fields, 20).or_else(|| nested_field(fields, 24)) {
-                decode_media_action(&media, &mut value);
+                decode_media_action(&media, &mut value, &mut details);
             }
         }
         3 => {
@@ -6632,7 +6633,11 @@ fn decode_action(fields: &[Field], index: usize) -> Value {
     Value::Object(value)
 }
 
-fn decode_media_action(media: &[Field], action: &mut Map<String, Value>) {
+fn decode_media_action(
+    media: &[Field],
+    action: &mut Map<String, Value>,
+    details: &mut Map<String, Value>,
+) {
     let element = nested_field(media, 5);
     let source_url = element
         .as_ref()
@@ -6647,25 +6652,23 @@ fn decode_media_action(media: &[Field], action: &mut Map<String, Value>) {
     let kind = element.as_deref().map(media_action_type);
     if kind == Some("live-video") {
         action.insert("type".to_string(), json!("video-input"));
-        let mut details = Map::from_iter([(
+        details.insert(
             "videoInputBehavior".to_string(),
             json!(match varint_field(media, 10).unwrap_or(0) {
                 0 => "background",
                 1 => "foreground",
                 _ => "video-input",
             }),
-        )]);
+        );
         if let Some(index) = element.as_deref().and_then(live_video_index) {
             details.insert("proPresenterVideoInputIndex".to_string(), json!(index));
         }
-        action.insert("details".to_string(), Value::Object(details));
         return;
     }
     if source_url.is_none() && kind != Some("video") && video.is_none() {
         return;
     }
 
-    let mut details = Map::new();
     if let Some(source_url) = source_url {
         details.insert("sourceUrl".to_string(), json!(source_url));
     }
@@ -6683,7 +6686,7 @@ fn decode_media_action(media: &[Field], action: &mut Map<String, Value>) {
         _ => {}
     }
     if let (Some("image" | "video"), Some(element)) = (kind, element.as_deref()) {
-        decode_action_drawing(element, &mut details);
+        decode_action_drawing(element, details);
     }
     if let Some(duration) = action
         .get("durationSeconds")
@@ -6773,7 +6776,6 @@ fn decode_media_action(media: &[Field], action: &mut Map<String, Value>) {
         "markers".to_string(),
         Value::Array(decode_media_markers(media)),
     );
-    action.insert("details".to_string(), Value::Object(details));
 }
 
 fn finite_f64_field(fields: &[Field], number: u32) -> Option<f64> {
