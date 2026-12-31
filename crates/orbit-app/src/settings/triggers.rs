@@ -145,6 +145,7 @@ pub fn validation_error(
     workspace: &impl orbit_host::WorkspaceRead,
     group_settings: &Value,
     key_mappings: &Value,
+    bindings: &[Value],
     binding: &Value,
 ) -> Option<&'static str> {
     let target = binding["targetId"].as_str().unwrap_or("");
@@ -182,10 +183,8 @@ pub fn validation_error(
     {
         return Some("automation.bindings.noInput");
     }
-    let others: Vec<&Value> = workspace["triggerBindings"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let others: Vec<&Value> = bindings
+        .iter()
         .filter(|b| b["id"] != binding["id"])
         .collect();
     if let Some(shortcut) = binding["shortcut"].as_str().filter(|s| !s.is_empty()) {
@@ -319,7 +318,7 @@ impl SettingsView {
         let ready = self.triggers.drafts.iter().find(|(p, draft)| {
             *p == path
                 && !saved.contains(draft)
-                && validation_error(&workspace, &groups, &keys, draft).is_none()
+                && validation_error(&workspace, &groups, &keys, saved, draft).is_none()
         });
         if let Some((_, draft)) = ready.cloned() {
             self.trigger_save(draft, cx);
@@ -329,7 +328,7 @@ impl SettingsView {
     /// The saved bindings with the drafts of this workspace over them; a new binding is on top.
     fn trigger_rows(&self, cx: &gpui::App) -> Vec<Value> {
         let path = &self.runtime.content.read(cx).workspace_path;
-        let mut rows = self.trigger_bindings(cx);
+        let mut rows = self.trigger_bindings(cx).to_vec();
         for (_, draft) in self.triggers.drafts.iter().filter(|(p, _)| p == path) {
             match rows.iter_mut().find(|b| b["id"] == draft["id"]) {
                 Some(slot) => *slot = draft.clone(),
@@ -339,13 +338,13 @@ impl SettingsView {
         rows
     }
 
-    fn trigger_bindings(&self, cx: &gpui::App) -> Vec<Value> {
+    fn trigger_bindings<'a>(&'a self, cx: &'a gpui::App) -> &'a [Value] {
         let content = self.runtime.content.read(cx);
         match &self.triggers.pending {
-            Some((path, list)) if *path == content.workspace_path => list.clone(),
+            Some((path, list)) if *path == content.workspace_path => list,
             _ => content.workspace["triggerBindings"]
                 .as_array()
-                .cloned()
+                .map(Vec::as_slice)
                 .unwrap_or_default(),
         }
     }
@@ -427,8 +426,12 @@ impl SettingsView {
                 if view.triggers.saves == 0 {
                     view.triggers.pending = None;
                 }
+                if runtime.content.read(cx).workspace_path != path {
+                    cx.notify();
+                    return;
+                }
                 match parsed {
-                    Ok(snapshot) if runtime.content.read(cx).workspace_path == path => {
+                    Ok(snapshot) => {
                         runtime.content.update(cx, |content, cx| {
                             content.apply_canonical(snapshot);
                             cx.notify();
@@ -436,7 +439,6 @@ impl SettingsView {
                         view.trigger_drop_saved_drafts(cx);
                         view.trigger_save_ready_draft(cx);
                     }
-                    Ok(_) => {}
                     Err(error) => view.triggers.error = Some(error),
                 }
                 cx.notify();
@@ -466,10 +468,11 @@ impl SettingsView {
         self.triggers.error = None;
         cx.notify();
         let (workspace, groups, keys) = self.trigger_context(cx);
-        if validation_error(&workspace, &groups, &keys, &binding).is_some() {
+        let bindings = self.trigger_bindings(cx);
+        if validation_error(&workspace, &groups, &keys, bindings, &binding).is_some() {
             return;
         }
-        let mut list = self.trigger_bindings(cx);
+        let mut list = bindings.to_vec();
         match list.iter_mut().find(|b| b["id"] == binding["id"]) {
             Some(slot) if *slot == binding => return,
             Some(slot) => *slot = binding,
@@ -484,7 +487,7 @@ impl SettingsView {
         }
         self.triggers.drafts.retain(|(_, d)| d["id"] != id);
         cx.notify();
-        let mut list = self.trigger_bindings(cx);
+        let mut list = self.trigger_bindings(cx).to_vec();
         let count = list.len();
         list.retain(|b| b["id"] != id);
         if list.len() != count {
@@ -495,7 +498,13 @@ impl SettingsView {
     /// `testTriggerBinding`: runs the binding's action once; an invalid binding is never sent.
     pub(super) fn trigger_test(&mut self, binding: &Value, cx: &mut Context<Self>) {
         let (workspace, groups, keys) = self.trigger_context(cx);
-        if let Some(error) = validation_error(&workspace, &groups, &keys, binding) {
+        if let Some(error) = validation_error(
+            &workspace,
+            &groups,
+            &keys,
+            self.trigger_bindings(cx),
+            binding,
+        ) {
             self.triggers.error = Some(cx.global::<Translator>().t(error));
             cx.notify();
             return;

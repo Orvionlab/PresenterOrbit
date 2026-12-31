@@ -3,6 +3,8 @@
 //! `clear messages`, `timer`), so it goes through the one runner. Editing works on a JSON draft in a [`Form`];
 //! saving validates like React, then queues one workspace write.
 
+use std::rc::Rc;
+
 use gpui::{div, prelude::*, px, Context, Entity, FocusHandle, KeyDownEvent, SharedString, Window};
 use orbit_ui::controls::{
     list_row, ActionButton, ButtonVariant, CollectionAction, CollectionOption, CollectionPicker,
@@ -31,6 +33,12 @@ struct Editor {
     panel: Panel,
     /// The saved entry the editor opened, `Null` for a new one.
     original: Value,
+}
+
+enum MessageAutosave {
+    Pending(Rc<Value>),
+    Failed(Value),
+    Stale(Value),
 }
 
 #[derive(Clone)]
@@ -101,7 +109,7 @@ pub struct Panels {
     macro_drop: Option<(String, bool)>,
     macro_media_drop: Option<media_drop::Target>,
     message_rename: Option<MessageRename>,
-    message_autosave: Option<Value>,
+    message_autosave: Option<MessageAutosave>,
     message_drop: Option<(String, bool)>,
     message_context: Option<(String, gpui::Point<gpui::Pixels>)>,
     message_clipboard: Option<(String, Vec<Value>)>,
@@ -213,7 +221,7 @@ impl Panels {
                             .saturating_duration_since(changed)
                             >= std::time::Duration::from_millis(250)
                     }) {
-                        this.autosave_message(cx);
+                        this.try_autosave_message(false, cx);
                     }
                 })
                 .is_err()
@@ -374,7 +382,7 @@ impl Panels {
         let draft = self
             .editor
             .as_ref()
-            .filter(|editor| editor.panel == Panel::Messages)
+            .filter(|editor| self.panel == Panel::Messages && editor.panel == Panel::Messages)
             .map(|_| &self.form.draft);
         let unsaved = draft.filter(|draft| {
             !entries.iter().any(|entry| entry["id"] == draft["id"])
@@ -442,6 +450,10 @@ impl Panels {
     // ----- saving -----
 
     fn autosave_message(&mut self, cx: &mut Context<Self>) {
+        self.try_autosave_message(true, cx);
+    }
+
+    fn try_autosave_message(&mut self, retry_failed: bool, cx: &mut Context<Self>) {
         let Some(editor) = self
             .editor
             .as_ref()
@@ -449,11 +461,16 @@ impl Panels {
         else {
             return;
         };
-        if self.form.draft == editor.original {
+        if self.form.draft == editor.original
+            || matches!(self.message_autosave, Some(MessageAutosave::Pending(_)))
+        {
             return;
         }
         let saved = editors::message_to_save(&self.form.draft);
-        if saved == editor.original || self.message_autosave.as_ref() == Some(&saved) {
+        if saved == editor.original
+            || matches!(&self.message_autosave, Some(MessageAutosave::Stale(draft)) if *draft == saved)
+            || matches!(&self.message_autosave, Some(MessageAutosave::Failed(draft)) if !retry_failed && *draft == saved)
+        {
             return;
         }
         let workspace = self.workspace(cx);
@@ -466,7 +483,7 @@ impl Panels {
             .unwrap_or_default();
         let current = messages.iter().position(|row| row["id"] == saved["id"]);
         if current.map_or(&Value::Null, |index| &messages[index]) != &editor.original {
-            self.message_autosave = Some(saved);
+            self.message_autosave = Some(MessageAutosave::Stale(saved));
             self.status = "automation.messages.stale".into();
             cx.notify();
             return;
@@ -476,48 +493,65 @@ impl Panels {
         } else {
             messages.push(saved.clone());
         }
-        self.message_autosave = Some(saved.clone());
-        if self.save_messages(messages, cx) {
-            if let Some(editor) = &mut self.editor {
-                editor.original = saved;
-            }
+        let attempt = Rc::new(saved);
+        self.message_autosave = Some(MessageAutosave::Pending(attempt.clone()));
+        if self.save_messages(messages, Some(attempt), cx) {
             editors::prune_message_tokens(&mut self.form.draft);
         }
     }
 
-    fn save_messages(&mut self, messages: Vec<Value>, cx: &mut Context<Self>) -> bool {
+    fn save_messages(
+        &mut self,
+        messages: Vec<Value>,
+        attempt: Option<Rc<Value>>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let pending = attempt.clone();
         let result = super::save::save_content(
             &self.runtime,
             json!({"messages": messages}),
             cx,
-            |this, result, cx| {
-                if let Err(error) = result {
-                    let draft = &this.form.draft;
-                    if let Some(editor) = this
-                        .editor
-                        .as_mut()
-                        .filter(|editor| editor.panel == Panel::Messages)
-                    {
-                        let workspace = this.runtime.content.read(cx);
-                        editor.original = workspace.workspace["messages"]
-                            .as_array()
-                            .and_then(|rows| rows.iter().find(|row| row["id"] == draft["id"]))
-                            .cloned()
-                            .unwrap_or(Value::Null);
-                    }
-                    this.status = error;
-                    cx.notify();
-                }
-            },
+            move |this, result, cx| this.finish_message_save(pending, result, cx),
         );
         if let Err(error) = result {
-            self.status = error;
-            cx.notify();
+            self.finish_message_save(attempt, Err(error), cx);
             return false;
         }
         self.status.clear();
         cx.notify();
         true
+    }
+
+    fn finish_message_save(
+        &mut self,
+        attempt: Option<Rc<Value>>,
+        result: Result<(), String>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(attempt) = attempt {
+            // Reopening the same message can produce an identical draft in a different editor.
+            if !matches!(&self.message_autosave, Some(MessageAutosave::Pending(current)) if Rc::ptr_eq(current, &attempt))
+            {
+                return;
+            }
+            self.message_autosave = None;
+            let saved = Rc::unwrap_or_clone(attempt);
+            match &result {
+                Ok(()) => {
+                    if let Some(editor) = &mut self.editor {
+                        editor.original = saved;
+                    }
+                }
+                Err(error) if error.contains(super::save::STALE_REVISION) => {
+                    self.message_autosave = Some(MessageAutosave::Stale(saved));
+                }
+                Err(_) => self.message_autosave = Some(MessageAutosave::Failed(saved)),
+            }
+        }
+        if let Err(error) = result {
+            self.status = error;
+        }
+        cx.notify();
     }
 
     fn show_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -753,7 +787,7 @@ impl Panels {
             moved,
         );
         if &remaining != messages {
-            self.save_messages(remaining, cx);
+            self.save_messages(remaining, None, cx);
         }
     }
 
@@ -777,7 +811,7 @@ impl Panels {
                     .is_some_and(|id| ids.iter().any(|target| target == id))
             });
             if messages.len() != before {
-                self.save_messages(messages, cx);
+                self.save_messages(messages, None, cx);
             }
         }
         cx.notify();

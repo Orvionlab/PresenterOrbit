@@ -255,6 +255,7 @@ impl MediaBin {
                     choices(&["start", "stop"]),
                     if stop { "stop" } else { "start" }.to_string(),
                 )
+                .disabled(self.edits_blocked())
                 .on_change(move |value, _, cx| {
                     let _ = weak.update(cx, |this, cx| {
                         this.marker_patch(

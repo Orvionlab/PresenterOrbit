@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 
 use crate::state::runtime::Runtime;
 
-const STALE_REVISION: &str = "Workspace changed since revision";
+pub(super) const STALE_REVISION: &str = "Workspace changed since revision";
 
 /// Publish the saved keys before notifying the editor.
 pub fn save_content<T: 'static>(

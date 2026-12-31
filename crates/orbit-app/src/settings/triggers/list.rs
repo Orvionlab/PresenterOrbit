@@ -137,7 +137,7 @@ impl SettingsView {
 
     fn trigger_move(&mut self, id: &str, target: &str, cx: &mut Context<Self>) {
         let list = self.trigger_bindings(cx);
-        let next = move_input(&list, id, target);
+        let next = move_input(list, id, target);
         if next != list {
             self.triggers_persist(next, cx);
         }
@@ -306,7 +306,13 @@ impl SettingsView {
         let (mut rows, mut titles, mut editor) = (Vec::new(), Vec::new(), None);
         for (index, binding) in bindings.iter().enumerate() {
             let open = self.triggers.open.as_deref() == binding["id"].as_str();
-            let error = validation_error(&workspace, &groups, &keys, binding);
+            let error = validation_error(
+                &workspace,
+                &groups,
+                &keys,
+                self.trigger_bindings(cx),
+                binding,
+            );
             let targets =
                 target_options(&workspace, &groups, binding["type"].as_str().unwrap_or(""));
             let line = Line::new(binding, &targets, &t);

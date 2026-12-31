@@ -419,7 +419,7 @@ impl Panels {
                         })
                         .map_or(messages.len(), |index| index + 1);
                     messages.splice(index..index, copies);
-                    self.save_messages(messages, cx);
+                    self.save_messages(messages, None, cx);
                 }
             }
             Rename | Delete => {}
