@@ -68,11 +68,14 @@ impl CropDrag {
     }
 }
 
-/// The whole picture, so that the crop frame can show what falls outside it.
-pub(super) fn uncropped(mut item: Value) -> Value {
+/// The whole picture in its own shape, because the scaling depends on the screen and the crop frame shows what falls
+/// outside it.
+pub(super) fn whole_picture(mut item: Value) -> Value {
+    if !item["mediaScale"].is_null() {
+        item["mediaScale"] = json!(orbit_host::video_input_media_scale("fit"));
+    }
     if item["mediaCrop"] == true {
         item["mediaCrop"] = json!(false);
-        item["mediaScale"] = json!(orbit_host::video_input_media_scale("fit"));
         item["mediaAlignment"] = json!("Middle Center");
         if item["mediaRotation"].as_f64().unwrap_or(0.) % 90. != 0. {
             item["mediaRotation"] = json!(0);

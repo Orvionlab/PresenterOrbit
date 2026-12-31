@@ -978,7 +978,7 @@ impl MediaBin {
 impl MediaBin {
     pub(super) fn request_effect_preview(&mut self, item: &Value, cx: &mut Context<Self>) {
         let seconds = self.preview_frame_time();
-        let item = crop::uncropped(visual_asset(item));
+        let item = crop::whole_picture(visual_asset(item));
         let clock_revision = self
             .preview_playing
             .then(|| self.preview_generation.load(Ordering::Acquire));
