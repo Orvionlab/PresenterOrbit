@@ -10065,12 +10065,11 @@ pub(crate) fn save_media_records(
     edit: impl FnOnce(&mut Value) -> Result<(), String>,
 ) -> Result<Option<(Value, Value)>, String> {
     let folder = workspace_folder(path)?;
-    let runtime = |index: &Value| runtime_media(folder, index);
+    let before = read_media_value(path)?;
     let stamp = DatabaseStamp::read(path)?;
     let mut connection = storage::open(path, true)?;
     let transaction = storage::begin(&mut connection)?;
     let existing = storage::media_index(&transaction)?;
-    let before = runtime(&existing)?;
     let mut after = before.clone();
     edit(&mut after)?;
     if after == before {
@@ -10126,7 +10125,7 @@ pub(crate) fn save_media_records(
             store_media_index_paths(folder, write_media(folder, &pending, records, &resolved)?)?;
         storage::write_media_index(&transaction, &existing, &index)?;
         publish_workspace_assets(folder, &pending)?;
-        runtime(&index)
+        runtime_media(folder, &index)
     })();
     let _ = fs::remove_dir_all(pending);
     let saved = result?;
@@ -10452,6 +10451,7 @@ fn write_media(
     }
     let mut media_entries = Vec::new();
 
+    let mut paths = WorkspacePaths::new(source_folder);
     let mut persisted_asset_files = HashMap::new();
     let managed_files: HashSet<_> = existing["media"]
         .as_array()
@@ -10490,7 +10490,9 @@ fn write_media(
                     .map(|path| (source_root.join(path), true))
             });
         let external = media.get("externalSource").and_then(Value::as_bool) == Some(true);
-        let Some((source, workspace_asset)) = source.filter(|(path, _)| path.is_file()) else {
+        let Some((source, workspace_asset)) =
+            source.filter(|(path, asset)| !asset || path.is_file())
+        else {
             if external {
                 let source = source_path
                     .as_deref()
@@ -10561,7 +10563,7 @@ fn write_media(
                         })
             });
             if let Some(file) = known {
-                validate_existing_workspace_path(&source_root, &source)?;
+                paths.file(&Path::new("Media").join(file))?;
                 file_name = file.trim_start_matches("Assets/").to_owned();
             } else {
                 let (marker, _) = crate::workspace_sync::asset_fingerprint(&source)?;
@@ -11058,6 +11060,7 @@ fn read_media(folder: &Path, media_index: &Value) -> Result<(Vec<Value>, Vec<Val
         unlink_foreign_smart_folder(library)?;
     }
     let mut media = Vec::new();
+    let mut paths = WorkspacePaths::new(folder);
     for entry in array_field(media_index, "media")? {
         let entry = entry
             .as_object()
@@ -11070,21 +11073,15 @@ fn read_media(folder: &Path, media_index: &Value) -> Result<(Vec<Value>, Vec<Val
                 .and_then(Value::as_str)
                 .ok_or_else(|| "Media file is required.".to_string())?,
         };
-        let path = if let Some(external_path) = external_path {
+        let (path, found) = if let Some(external_path) = external_path {
             let path = PathBuf::from(external_path);
             if !path.is_absolute() && !is_foreign_absolute(external_path) {
                 return Err("External media path must be absolute.".into());
             }
-            path
+            let found = path.is_file();
+            (path, found)
         } else {
-            let path = workspace_target_path(
-                folder,
-                &PathBuf::from("Media").join(validated_workspace_relative_path(file)?),
-            )?;
-            if path.exists() {
-                validate_existing_workspace_path(folder, &path)?;
-            }
-            path
+            paths.file(&Path::new("Media").join(validated_workspace_relative_path(file)?))?
         };
         let extension = path
             .extension()
@@ -11131,7 +11128,7 @@ fn read_media(folder: &Path, media_index: &Value) -> Result<(Vec<Value>, Vec<Val
         }
         item.insert("sourcePath".to_string(), json!(path));
         item.insert("sourceUrl".to_string(), json!(file_url(&path)?));
-        item.insert("missing".into(), json!(!path.is_file()));
+        item.insert("missing".into(), json!(!found));
         if external_path.is_some() {
             apply_media_background_settings(&mut item, &path, media_index);
             // Settings are shared per file; each linked item keeps its own markers and transform.
@@ -12310,6 +12307,43 @@ fn workspace_target_path(folder: &Path, relative: &Path) -> Result<PathBuf, Stri
         }
     }
     Ok(target)
+}
+
+/// Checks many files of one workspace as [`workspace_target_path`] does, but each folder only once.
+struct WorkspacePaths<'a> {
+    folder: &'a Path,
+    checked: HashSet<PathBuf>,
+}
+
+impl<'a> WorkspacePaths<'a> {
+    fn new(folder: &'a Path) -> Self {
+        Self {
+            folder,
+            checked: HashSet::new(),
+        }
+    }
+
+    /// The absolute path of `relative` and whether it is an existing file.
+    fn file(&mut self, relative: &Path) -> Result<(PathBuf, bool), String> {
+        let relative = validated_workspace_relative_path(&relative.to_string_lossy())?;
+        let parent = relative
+            .parent()
+            .ok_or("Workspace asset has no parent folder.")?;
+        if !self.checked.contains(parent) {
+            workspace_target_path(self.folder, parent)?;
+            self.checked.insert(parent.to_path_buf());
+        }
+        let target = self.folder.join(&relative);
+        // Its folder is inside the workspace, so only a link could lead the file outside it.
+        match fs::symlink_metadata(&target) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                Err("Workspace target cannot pass through a symlink.".into())
+            }
+            Ok(metadata) => Ok((target, metadata.is_file())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok((target, false)),
+            Err(error) => Err(error.to_string()),
+        }
+    }
 }
 
 fn validate_existing_workspace_path(root: &Path, path: &Path) -> Result<(), String> {
