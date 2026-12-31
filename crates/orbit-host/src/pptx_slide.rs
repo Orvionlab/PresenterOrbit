@@ -908,7 +908,13 @@ impl<'a> Walker<'_, 'a> {
             .and_then(|run| child(run, "effectLst"));
         let effects = own.map(|list| self.effects(list, None, &rect, &format!("text {name}")));
         let shadow = effects.as_ref().or_else(|| bare.then_some(&look.effects));
-        if let Some(layer) = self.text(&text_name(shape), &source, &rect, shadow) {
+        // Every shape has a text body, but an empty one only matters where text is meant to come.
+        let for_text = matches!(style_name, "titleStyle" | "bodyStyle")
+            || shape
+                .descendants()
+                .any(|node| is(&node, "cNvSpPr") && node.attribute("txBox") == Some("1"));
+        let layer = self.text(&text_name(shape), &source, &rect, shadow);
+        if let Some(layer) = layer.filter(|layer| for_text || layer["text"] != "") {
             self.push(layer);
         }
     }
@@ -919,7 +925,7 @@ impl<'a> Walker<'_, 'a> {
             .find(|node| is(node, "defaultTextStyle"))
     }
 
-    /// A text layer in `rect`, or `None` for an empty text body.
+    /// A text layer in `rect`, or `None` for a text body without paragraphs.
     fn text(
         &mut self,
         name: &str,
@@ -1524,10 +1530,12 @@ pub fn convert_slide(
             report.push(format!("slide {number}: {lost}"));
         }
     }
-    if let Some(layer) = layers[first..]
-        .iter_mut()
-        .find(|layer| layer["type"] == "Text")
-    {
+    // The first text of the slide is its main text; an empty box only when there is no other.
+    let texts = || (first..layers.len()).filter(|index| layers[*index]["type"] == "Text");
+    let main = texts()
+        .find(|index| layers[*index]["text"] != "")
+        .or_else(|| texts().next());
+    if let Some(layer) = main.and_then(|index| layers.get_mut(index)) {
         layer["role"] = json!("slide-text");
         item["primaryTextLayerId"] = layer["id"].clone();
         item["content"] = layer["text"].clone();

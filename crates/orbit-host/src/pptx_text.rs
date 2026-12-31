@@ -591,7 +591,8 @@ fn paragraph(
     } else {
         multiple *= (line - source.frame.line_reduction).max(0.1);
     }
-    if runs.is_empty() {
+    // An empty box has no line to keep open, and text typed into it sets its own line height.
+    if runs.is_empty() && !plain_text(source.body).trim().is_empty() {
         height = tenth(end.size * base * multiple).clamp(1.0, 1000.0);
     }
     let left = length("marL", 0.0);
@@ -713,6 +714,8 @@ fn write_marker(paragraph: &mut Paragraph) {
         .insert(0, (format!("{}{gap}", marker.text), style));
 }
 
+/// The text of a body, or `None` for one without paragraphs. A blank body gives empty text in the
+/// style of its first paragraph.
 pub fn convert(
     source: &Source,
     theme: &Theme,
@@ -729,7 +732,10 @@ pub fn convert(
         .flat_map(|paragraph| &paragraph.runs)
         .all(|(text, _)| text.trim().is_empty())
     {
-        return None;
+        paragraphs.truncate(1);
+        let paragraph = paragraphs.first_mut()?;
+        let style = paragraph.runs.first().map_or(&paragraph.end, |run| &run.1);
+        paragraph.runs = vec![(String::new(), style.clone())];
     }
     // Orbit draws list markers in the style of the box, so others are written as text.
     let base = paragraphs
@@ -869,8 +875,10 @@ impl Fitter {
         if let Some(runs) = layer.get("textRuns") {
             style.insert("_textRuns".into(), runs.clone());
         }
+        // An empty box keeps room for one line.
+        let text = layer["text"].as_str().filter(|text| !text.is_empty());
         self.renderer.text_fits_box(
-            layer["text"].as_str().unwrap_or_default(),
+            text.unwrap_or("X"),
             layer["bounds"]["width"].as_f64().unwrap_or_default() as usize,
             height as usize,
             style["fontSize"].as_f64().unwrap_or_default() as f32,
