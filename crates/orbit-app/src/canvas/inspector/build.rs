@@ -156,11 +156,13 @@ impl SlideCanvas {
                 self.editor.build_scope.clear();
                 if let Some((prefix, name)) = key.split_once("Variable:") {
                     let mut slide = (*self.slide).clone();
-                    let transition = &mut slide["layers"][index][prefix]["transition"];
-                    if !transition["variables"].is_object() {
-                        transition["variables"] = json!({});
+                    for layer in builds::members(&self.slide, index) {
+                        let transition = &mut slide["layers"][layer][prefix]["transition"];
+                        if !transition["variables"].is_object() {
+                            transition["variables"] = json!({});
+                        }
+                        transition["variables"][name] = value.clone();
                     }
-                    transition["variables"][name] = value;
                     Ok(slide)
                 } else {
                     builds::patch(&self.slide, index, key, value)
@@ -181,6 +183,12 @@ impl SlideCanvas {
             "{}:{:?}:{:?}",
             self.slide_id, self.selected, self.additional_selection
         )
+    }
+
+    fn is_build_selected(&self, entry: &Entry) -> bool {
+        builds::layers_of(&self.slide, entry.layer, entry.slot)
+            .into_iter()
+            .any(|layer| self.is_layer_selected(layer))
     }
 
     fn select_build(
@@ -230,12 +238,10 @@ impl SlideCanvas {
         if self.editor.build_scope != key {
             self.editor.build_selection = order
                 .iter()
-                .filter(|entry| self.is_layer_selected(entry.layer))
+                .filter(|entry| self.is_build_selected(entry))
                 .map(|entry| entry.id.clone())
                 .collect();
-            self.editor.build_anchor = order
-                .iter()
-                .position(|entry| self.is_layer_selected(entry.layer));
+            self.editor.build_anchor = order.iter().position(|entry| self.is_build_selected(entry));
             self.editor.build_scope = key;
             self.editor.inputs.remove("buildDelay");
         }

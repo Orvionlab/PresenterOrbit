@@ -3919,6 +3919,8 @@ fn compose_layered_frame(
     let projection_start = layers.len();
     let mut rendered_theme_text = false;
     if let Some(slide) = theme_slide.as_ref() {
+        // The running build group: its name, effects and first layer.
+        let mut group: Option<(&str, &[native_object_builds::BuildEffect], usize)> = None;
         for (index, scene_layer) in slide.layers.iter().enumerate() {
             rendered_theme_text |=
                 scene_layer.kind == SceneLayerKind::Text || scene_layer.text_layer;
@@ -3926,8 +3928,24 @@ fn compose_layered_frame(
             if build_visual.is_some_and(|visual| !visual.visible) {
                 continue;
             }
+            let own_group = build_visual
+                .filter(|visual| !visual.effects.is_empty())
+                .and_then(|visual| {
+                    let name = scene_layer.source.get("buildGroup")?.as_str()?;
+                    Some((name, visual.effects.as_slice()))
+                });
+            if let Some((name, effects, first)) = group {
+                if own_group != Some((name, effects)) {
+                    native_object_effects::apply_group(&mut layers, first, effects, width, height);
+                    group = None;
+                }
+            }
+            if let (None, Some((name, effects))) = (group, own_group) {
+                group = Some((name, effects, layers.len()));
+            }
             let text_reveal_visual = build_visual.and_then(|visual| visual.text_reveal.as_ref());
             let animation = build_visual
+                .filter(|_| own_group.is_none())
                 .filter(|_| scene_layer.text_layer || scene_layer.kind == SceneLayerKind::Text)
                 .and_then(|visual| text_build_animation(&visual.effects));
             let mut key_source =
@@ -4016,7 +4034,7 @@ fn compose_layered_frame(
                     &layers,
                 );
             }
-            if let Some(visual) = build_visual {
+            if let Some(visual) = build_visual.filter(|_| own_group.is_none()) {
                 apply_object_build_visual(
                     &mut layer,
                     visual,
@@ -4027,6 +4045,9 @@ fn compose_layered_frame(
                 );
             }
             layers.push(layer);
+        }
+        if let Some((_, effects, first)) = group {
+            native_object_effects::apply_group(&mut layers, first, effects, width, height);
         }
     }
     if !rendered_theme_text && !theme_slide.is_some_and(suppresses_text_fallback) {
@@ -8082,6 +8103,7 @@ fn draw_layer_border(
             bottom,
             points,
             *closed,
+            layer.get("strokeCap").and_then(Value::as_str) == Some("flat"),
             stroke_width,
             stroke_color,
             opacity,
@@ -8243,6 +8265,7 @@ fn paint_path_outline(
     bottom: isize,
     points: &[(f32, f32)],
     closed: bool,
+    flat_ends: bool,
     stroke_width: isize,
     color: &str,
     opacity: f32,
@@ -8318,9 +8341,14 @@ fn paint_path_outline(
                 .filter_map(|(start, end, length, offset)| {
                     let dx = end.0 - start.0;
                     let dy = end.1 - start.1;
-                    let projection = (((point.0 - start.0) * dx + (point.1 - start.1) * dy)
-                        / (length * length))
-                        .clamp(0.0, 1.0);
+                    let along =
+                        ((point.0 - start.0) * dx + (point.1 - start.1) * dy) / (length * length);
+                    let beyond = along < 0.0 && *offset <= 0.0
+                        || along > 1.0 && offset + length >= path_offset;
+                    if flat_ends && !closed && beyond {
+                        return None;
+                    }
+                    let projection = along.clamp(0.0, 1.0);
                     let nearest = (start.0 + projection * dx, start.1 + projection * dy);
                     let distance = (point.0 - nearest.0).hypot(point.1 - nearest.1);
                     (distance <= half_width + outset)

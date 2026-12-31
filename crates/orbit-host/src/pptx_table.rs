@@ -227,6 +227,25 @@ impl<'a> Walker<'_, 'a> {
                 self.edge(&mut edges[right], cell, &regions, "R", size);
             }
         }
+        // Lines end at the outer side of the lines that they meet, so the corners are closed and
+        // nothing sticks out.
+        let half = |edge: &Option<(Line, bool)>| match edge {
+            Some((Some((_, width, _)), _)) => width / 2.0,
+            _ => 0.0,
+        };
+        let beside = |index: usize| index.saturating_sub(1)..=index;
+        let half_down = |row: usize, column: usize| {
+            beside(row)
+                .filter_map(|row| down.get(row))
+                .map(|edges| half(&edges[column]))
+                .fold(0.0, f64::max)
+        };
+        let half_across = |row: usize, column: usize| {
+            beside(column)
+                .filter_map(|column| across[row].get(column))
+                .map(half)
+                .fold(0.0, f64::max)
+        };
         // Neighbouring edges that look the same are one line.
         for (row, edges) in across.iter().enumerate() {
             let y = at(&heights, row);
@@ -234,7 +253,12 @@ impl<'a> Walker<'_, 'a> {
                 self.border(
                     name,
                     &rect,
-                    [at(&widths, first), y, at(&widths, last), y],
+                    [
+                        at(&widths, first) - half_down(row, first),
+                        y,
+                        at(&widths, last) + half_down(row, last),
+                        y,
+                    ],
                     line,
                 );
             }
@@ -249,7 +273,12 @@ impl<'a> Walker<'_, 'a> {
                 self.border(
                     name,
                     &rect,
-                    [x, at(&heights, first), x, at(&heights, last)],
+                    [
+                        x,
+                        at(&heights, first) - half_across(first, column),
+                        x,
+                        at(&heights, last) + half_across(last, column),
+                    ],
                     line,
                 );
             }
@@ -407,7 +436,8 @@ impl<'a> Walker<'_, 'a> {
             style,
             line: None,
         };
-        let layer = shapes::straight(name, &rect.part(area), &stroke);
+        let mut layer = shapes::straight(name, &rect.part(area), &stroke);
+        layer["strokeCap"] = Value::from("flat");
         self.push(layer);
     }
 }

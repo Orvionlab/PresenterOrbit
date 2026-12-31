@@ -52,6 +52,27 @@ fn slots(layer: &Value) -> impl Iterator<Item = (Slot, &Value)> {
         .filter(|(_, build)| build.is_object())
 }
 
+fn built_together(slide: &Value, first: usize, second: usize) -> bool {
+    let group = |layer: usize| slide["layers"][layer]["buildGroup"].as_str();
+    first == second || group(first).is_some() && group(first) == group(second)
+}
+
+/// The object and those that appear and disappear with it, such as the cells of a table.
+pub fn members(slide: &Value, layer: usize) -> Vec<usize> {
+    let count = slide["layers"].as_array().map_or(0, Vec::len);
+    (0..count)
+        .filter(|other| built_together(slide, layer, *other))
+        .collect()
+}
+
+/// The objects that a row of the build order animates. Text parts belong to one object.
+pub fn layers_of(slide: &Value, layer: usize, slot: Slot) -> Vec<usize> {
+    match slot {
+        Slot::Part(_) => vec![layer],
+        _ => members(slide, layer),
+    }
+}
+
 fn build_mut(slide: &mut Value, layer: usize, slot: Slot) -> &mut Value {
     let layer = &mut slide["layers"][layer];
     match slot {
@@ -78,10 +99,14 @@ fn entry(layer: &Value, index: usize, slot: Slot, build: &Value) -> Entry {
 
 /// The builds of a slide in running order. Builds that share a step run with the first one.
 pub fn order(slide: &Value) -> Vec<Entry> {
-    let mut rows = Vec::new();
+    let mut rows: Vec<(u64, Entry)> = Vec::new();
     for (index, layer) in slide["layers"].as_array().into_iter().flatten().enumerate() {
         for (slot, build) in slots(layer) {
-            if let Some(step) = step(build) {
+            let listed = !matches!(slot, Slot::Part(_))
+                && rows.iter().any(|(_, entry)| {
+                    entry.slot == slot && built_together(slide, entry.layer, index)
+                });
+            if let Some(step) = step(build).filter(|_| !listed) {
                 rows.push((step, entry(layer, index, slot, build)));
             }
         }
@@ -136,10 +161,20 @@ fn write(slide: &Value, mut order: Vec<Entry>) -> Result<Value, String> {
             _ if step == 0 => WITH_SLIDE,
             _ => WITH_PREVIOUS,
         };
-        let build = build_mut(&mut next, entry.layer, entry.slot);
-        build["step"] = json!(step);
-        build["start"] = json!(start);
-        build["delaySeconds"] = super::editing::numeric(entry.delay);
+        for index in layers_of(slide, entry.layer, entry.slot) {
+            let layer = &slide["layers"][index];
+            // A cell whose first paragraphs are on the slide from the start has no step.
+            let shown = entry.slot == Slot::In
+                && layer["textReveal"]["fromIndex"].as_u64().unwrap_or(0) > 0;
+            let built = slots(layer).any(|(slot, _)| slot == entry.slot);
+            if index != entry.layer && (shown || !built) {
+                continue;
+            }
+            let build = build_mut(&mut next, index, entry.slot);
+            build["step"] = json!(step);
+            build["start"] = json!(start);
+            build["delaySeconds"] = super::editing::numeric(entry.delay);
+        }
     }
     // An imported order that already runs backwards stays editable.
     if runs_forward(slide) && !runs_forward(&next) {
@@ -160,10 +195,13 @@ fn place(slide: &Value, index: usize) -> Result<Value, String> {
             Slot::Part(_) => build["index"].as_u64().is_some_and(|part| part + 1 < from),
             Slot::Out => false,
         };
-        if shown || step(build).is_some() {
+        let own = |entry: &Entry| built_together(slide, entry.layer, index);
+        let listed = order.iter().any(|entry| {
+            entry.slot == slot && layers_of(slide, entry.layer, entry.slot).contains(&index)
+        });
+        if shown || listed {
             continue;
         }
-        let own = |entry: &Entry| entry.layer == index;
         let at = match slot {
             Slot::In => order.iter().position(own),
             Slot::Part(_) => order
@@ -297,22 +335,28 @@ pub fn title(slide: &Value, entry: &Entry) -> String {
     let layer = &slide["layers"][entry.layer];
     let reveal = &layer["textReveal"];
     let mode = reveal["mode"].as_str().unwrap_or("");
-    let text = super::editing::is_text(layer).then(|| {
-        let parts = text_parts(slide, layer, if mode == "underline" { mode } else { "" });
-        match entry.slot {
-            Slot::Part(part) => {
-                let index = reveal["children"][part]["index"].as_u64().unwrap_or(0) as usize;
-                // The object itself brings the first paragraph.
-                parts
-                    .get(index + usize::from(mode == "paragraph"))
-                    .cloned()
-                    .unwrap_or_default()
-            }
-            _ => text_parts(slide, layer, "").join(" "),
+    let text = match entry.slot {
+        Slot::Part(part) => {
+            let index = reveal["children"][part]["index"].as_u64().unwrap_or(0) as usize;
+            // The object itself brings the first paragraph.
+            text_parts(slide, layer, if mode == "underline" { mode } else { "" })
+                .get(index + usize::from(mode == "paragraph"))
+                .cloned()
+                .unwrap_or_default()
         }
-    });
-    text.filter(|text| !text.trim().is_empty())
-        .unwrap_or_else(|| layer["name"].as_str().unwrap_or("").to_string())
+        _ => members(slide, entry.layer)
+            .into_iter()
+            .map(|index| &slide["layers"][index])
+            .filter(|layer| super::editing::is_text(layer))
+            .flat_map(|layer| text_parts(slide, layer, ""))
+            .collect::<Vec<_>>()
+            .join(" "),
+    };
+    if text.trim().is_empty() {
+        layer["name"].as_str().unwrap_or("").to_string()
+    } else {
+        text
+    }
 }
 
 /// Changes a build field of an object and returns the slide with its updated build order.
@@ -374,19 +418,24 @@ pub fn patch(slide: &Value, index: usize, field: &str, value: Value) -> Result<V
                 }
             }
         }
-        "Transition" if value.is_null() => {
-            layer[key] = Value::Null;
-            if key == "build" {
-                layer["textReveal"] = Value::Null;
+        "Transition" | "TransitionDirection" => {
+            for member in members(slide, index) {
+                let layer = &mut next["layers"][member];
+                if suffix == "TransitionDirection" {
+                    layer[key]["transition"]["direction"] = value.clone();
+                } else if value.is_null() {
+                    layer[key] = Value::Null;
+                    if key == "build" {
+                        layer["textReveal"] = Value::Null;
+                    }
+                } else {
+                    if !layer[key].is_object() {
+                        layer[key] = json!({"start": ON_CLICK, "delaySeconds": 0});
+                    }
+                    layer[key]["transition"] = value.clone();
+                }
             }
         }
-        "Transition" => {
-            if !layer[key].is_object() {
-                layer[key] = json!({"start": ON_CLICK, "delaySeconds": 0});
-            }
-            layer[key]["transition"] = value;
-        }
-        "TransitionDirection" => layer[key]["transition"]["direction"] = value,
         _ => return Err("Unsupported build field.".into()),
     }
     place(&next, index)

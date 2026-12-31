@@ -94,6 +94,45 @@ pub(super) fn apply(
     layer.dynamic_media = true;
 }
 
+/// Animates the layers from `first` as one object plane.
+pub(super) fn apply_group(
+    layers: &mut Vec<NativeLayerFrame>,
+    first: usize,
+    effects: &[BuildEffect],
+    width: usize,
+    height: usize,
+) {
+    let members = layers.split_off(first);
+    let Some(id) = members.first().map(|layer| layer.id.clone()) else {
+        return;
+    };
+    let mut hasher = std::hash::DefaultHasher::new();
+    for member in &members {
+        member.visual_key.hash(&mut hasher);
+    }
+    let replace = members.iter().any(|layer| layer.replace);
+    let mut source = if replace { layers.clone() } else { Vec::new() };
+    source.extend(members);
+    let frame = NativeLayeredFrame {
+        width,
+        height,
+        layers: source,
+        dynamic_media: true,
+    }
+    .flatten();
+    let (pixels, bounds) = trim_canvas(frame.pixels, width, height, replace);
+    let mut layer = NativeLayerFrame {
+        id,
+        visual_key: hasher.finish(),
+        pixels,
+        bounds,
+        dynamic_media: true,
+        replace,
+    };
+    apply(&mut layer, effects, layers, width, height, false);
+    layers.push(layer);
+}
+
 pub(super) fn crop(pixels: &[u8], width: usize, bounds: NativeLayerBounds) -> Vec<u8> {
     let mut cropped = Vec::with_capacity(bounds.width * bounds.height * 4);
     for row in bounds.y..bounds.y + bounds.height {

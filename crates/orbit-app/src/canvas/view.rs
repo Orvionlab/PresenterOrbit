@@ -1565,6 +1565,10 @@ impl SlideCanvas {
     fn paste_layer(&mut self, mut layer: Value, cx: &mut Context<Self>) {
         let mut slide = (*self.slide).clone();
         layer["id"] = serde_json::json!(super::editing::id("layer"));
+        // A copy is not part of the table that it comes from.
+        if let Some(fields) = layer.as_object_mut() {
+            fields.remove("buildGroup");
+        }
         if self.append_layer(&mut slide, layer).is_some() {
             self.save_object_edit(slide, cx);
         }

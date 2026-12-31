@@ -543,7 +543,10 @@ impl<'a> Walker<'_, 'a> {
                 "sp" | "cxnSp" => self.shape(node, context),
                 "pic" => self.picture(node, context),
                 "grpSp" => self.group(node, context, decoration),
-                "graphicFrame" => self.frame(node, context),
+                "graphicFrame" => {
+                    self.frame(node, context);
+                    self.build_together(first);
+                }
                 "nvGrpSpPr" | "grpSpPr" | "extLst" => {}
                 other => self.lose(format!("{other} content is not imported")),
             }
@@ -593,6 +596,16 @@ impl<'a> Walker<'_, 'a> {
         chain
             .properties()
             .find_map(|(node, _)| context.space.place(child(node, "xfrm")?))
+    }
+
+    /// Lets the layers from `first` appear and disappear as one object.
+    fn build_together(&mut self, first: usize) {
+        if let [layer, _, ..] = &self.layers[first..] {
+            let group = layer["id"].clone();
+            for layer in &mut self.layers[first..] {
+                layer["buildGroup"] = group.clone();
+            }
+        }
     }
 
     fn push(&mut self, mut layer: Value) {
