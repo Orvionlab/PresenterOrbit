@@ -1512,7 +1512,7 @@ fn mutate_screen_config(
                 "screenConfig": response["screenConfig"],
                 "workspaceScreenConfig": response["workspace"]["screenConfig"],
                 "stageScreenAssignments": response["stageScreenAssignments"],
-                "audienceLooks": response["workspace"]["audienceLooks"],
+                "audienceLooks": response["keys"].get("audienceLooks").unwrap_or(&response["workspace"]["audienceLooks"]),
                 "revision": response["revision"],
                 "settingsRevision": next_settings_revision,
             }),

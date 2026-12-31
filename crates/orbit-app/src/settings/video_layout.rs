@@ -134,14 +134,12 @@ impl SettingsView {
     fn resize_layout(
         &mut self,
         id: &str,
-        mode: LayoutMode,
-        rows: usize,
-        columns: usize,
+        resize: impl FnOnce(&mut OutputLayout) -> Result<(), String>,
         cx: &mut Context<Self>,
     ) {
         let result =
             OutputLayout::from_screen(id, &self.screen_configs(cx)[id]).and_then(|mut layout| {
-                layout.resize(mode, rows, columns, columns)?;
+                resize(&mut layout)?;
                 serde_json::to_value(layout).map_err(|error| error.to_string())
             });
         match result {
@@ -1213,11 +1211,11 @@ impl SettingsView {
                                     "edge-blend" => LayoutMode::EdgeBlend,
                                     _ => LayoutMode::Single,
                                 };
+                                let rows = if mode == LayoutMode::Grouped { 2 } else { 1 };
+                                let columns = if mode == LayoutMode::Single { 1 } else { 2 };
                                 view.resize_layout(
                                     &owner,
-                                    mode,
-                                    if mode == LayoutMode::Grouped { 2 } else { 1 },
-                                    if mode == LayoutMode::Single { 1 } else { 2 },
+                                    |layout| layout.resize(mode, rows, columns, columns),
                                     cx,
                                 );
                             })
@@ -1237,9 +1235,8 @@ impl SettingsView {
             Vec::new()
         } {
             let owner = id.to_string();
-            let (mode, rows, columns) = (layout.mode, layout.rows, layout.columns);
             let control = self.number_control(
-                &format!("output-layout-{key}"),
+                &format!("output-layout-{id}-{:?}-{key}", layout.mode),
                 &count.to_string(),
                 (1., 16.),
                 1.,
@@ -1249,9 +1246,14 @@ impl SettingsView {
                     if let Ok(value) = value.parse::<usize>() {
                         view.resize_layout(
                             &owner,
-                            mode,
-                            if key == "rows" { value } else { rows },
-                            if key != "rows" { value } else { columns },
+                            |layout| {
+                                let (rows, columns) = if key == "rows" {
+                                    (value, layout.columns)
+                                } else {
+                                    (layout.rows, value)
+                                };
+                                layout.resize(layout.mode, rows, columns, columns)
+                            },
                             cx,
                         );
                     }

@@ -136,6 +136,14 @@ impl SettingsView {
         cx.notify();
     }
 
+    fn edit_projector(&mut self, id: &str, edit: impl FnOnce(&mut Value), cx: &mut Context<Self>) {
+        let configs = self.screen_configs(cx);
+        if let Some(mut draft) = self.projector_draft(id, &configs[id]) {
+            edit(&mut draft);
+            self.set_projector(id, Some(draft), cx);
+        }
+    }
+
     pub(super) fn apply_key_fill(&mut self, id: &str, cx: &mut Context<Self>) {
         let configs = self.screen_configs(cx);
         let draft = self.key_fill_draft(id, &configs[id]);
@@ -240,14 +248,9 @@ impl SettingsView {
                             let screen = mode_screen.clone();
                             mode_weak
                                 .update(cx, |view, cx| {
-                                    let current = view
-                                        .composition
-                                        .key
-                                        .get(&screen)
-                                        .cloned()
-                                        .unwrap_or(Value::Null);
-                                    if current.is_object() {
-                                        let mut next = current;
+                                    let configs = view.screen_configs(cx);
+                                    let mut next = view.key_fill_draft(&screen, &configs[&screen]);
+                                    if next.is_object() {
                                         next["fillMode"] = json!(value);
                                         view.composition.key.insert(screen, next);
                                         cx.notify();
@@ -358,7 +361,6 @@ impl SettingsView {
                     .as_f64()
                     .unwrap_or(0.);
                 let screen = id.to_string();
-                let edit_value = value.clone();
                 body = body.child(self.number_field(
                     &format!("projector-{id}-{}", path.join("-")),
                     t.t(&label),
@@ -369,20 +371,23 @@ impl SettingsView {
                     cx,
                     move |view, text, cx| {
                         if let Ok(n) = text.trim().parse::<f64>() {
-                            let mut next = edit_value.clone();
-                            let mut slot = &mut next;
-                            for k in &path {
-                                slot = &mut slot[k.as_str()];
-                            }
-                            *slot = json!(n);
-                            view.set_projector(&screen, Some(next), cx);
+                            view.edit_projector(
+                                &screen,
+                                |draft| {
+                                    let mut slot = draft;
+                                    for k in &path {
+                                        slot = &mut slot[k.as_str()];
+                                    }
+                                    *slot = json!(n);
+                                },
+                                cx,
+                            );
                         }
                     },
                 ));
             }
         }
         let blend_weak = cx.weak_entity();
-        let blend_value = value.clone();
         let blend_screen = id.to_string();
         body = body.child(Field::new(
             t.t("screenSettings.projector.blendMode"),
@@ -400,17 +405,20 @@ impl SettingsView {
                 value["blendMode"].as_str().unwrap_or("linear").to_string(),
             )
             .on_change(move |mode, _, cx| {
-                let mut next = blend_value.clone();
-                next["blendMode"] = json!(mode);
-                let screen = blend_screen.clone();
                 blend_weak
-                    .update(cx, |view, cx| view.set_projector(&screen, Some(next), cx))
+                    .update(cx, |view, cx| {
+                        view.edit_projector(
+                            &blend_screen,
+                            |draft| draft["blendMode"] = json!(mode),
+                            cx,
+                        )
+                    })
                     .ok();
             }),
         ));
         for corner in ["topLeft", "topRight", "bottomRight", "bottomLeft"] {
             for axis in ["x", "y"] {
-                let (screen, edit_value) = (id.to_string(), value.clone());
+                let screen = id.to_string();
                 let current = value["corners"][corner][axis].as_f64().unwrap_or(0.);
                 body = body.child(self.number_field(
                     &format!("projector-{id}-{corner}-{axis}"),
@@ -426,9 +434,11 @@ impl SettingsView {
                     cx,
                     move |view, text, cx| {
                         if let Ok(n) = text.trim().parse::<f64>() {
-                            let mut next = edit_value.clone();
-                            next["corners"][corner][axis] = json!(n);
-                            view.set_projector(&screen, Some(next), cx);
+                            view.edit_projector(
+                                &screen,
+                                |draft| draft["corners"][corner][axis] = json!(n),
+                                cx,
+                            );
                         }
                     },
                 ));
