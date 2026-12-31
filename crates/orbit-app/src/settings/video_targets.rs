@@ -290,6 +290,9 @@ impl SettingsView {
         if name.is_empty() {
             return Err(cx.global::<Translator>().t("screenTargets.invalidName"));
         }
+        if selection.key || target.kind != "ndi" || !matches!(kind, TargetKind::Ndi) {
+            target.format = "sdr".into();
+        }
         target.kind = match kind {
             TargetKind::Ndi => "ndi",
             TargetKind::Placeholder => "placeholder",
@@ -298,7 +301,6 @@ impl SettingsView {
         target.id.clear();
         target.name = name.into();
         target.source_type = None;
-        target.format = "sdr".into();
         (target.width, target.height, target.frame_rate) = size;
         if !selection.key {
             let target = device.target.clone();

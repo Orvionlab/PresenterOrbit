@@ -2275,6 +2275,7 @@ fn control_timer(state: &AppState, args: &[Value]) -> Result<Value, String> {
         .clone();
     let _workspace_io = if let Some(path) = active_workspace.as_ref() {
         let guard = lock_workspace_io(state)?;
+        guard.require_active(path)?;
         let workspace = workspace::read_workspace(path)?;
         validate_current_timer_definition(&workspace, &timer)?;
         Some(guard)
@@ -2531,6 +2532,7 @@ fn read_workspace_keys(app: &Host, state: &AppState, args: &[Value]) -> Result<V
         })
         .transpose()?;
     let mut workspace_io = lock_workspace_io(state)?;
+    workspace_io.require_active(&path)?;
     let workspace = workspace::shared_workspace(&path)?;
     let mut values = workspace_keys_response(&workspace, &keys);
     if routed {
@@ -3175,7 +3177,11 @@ fn active_workspace(state: &AppState, requested: Value) -> Result<PathBuf, Strin
         .map_err(|_| "Workspace state is unavailable.".to_string())?
         .clone()
         .ok_or_else(|| "Choose a Presenter Orbit workspace folder first.".to_string())?;
-    let requested = requested.as_str().unwrap_or_default().trim();
+    let requested = match &requested {
+        Value::Null => "",
+        Value::String(path) => path.trim(),
+        _ => return Err("Workspace path must be a string or null.".into()),
+    };
     if !requested.is_empty()
         && PathBuf::from(requested)
             .canonicalize()
@@ -3655,7 +3661,8 @@ fn save_media_settings(state: &AppState, args: &[Value]) -> Result<Value, String
 
 fn list_missing_media(state: &AppState, args: &[Value]) -> Result<Value, String> {
     let path = active_workspace(state, argument(args, 0)?)?;
-    let _workspace_io = lock_workspace_io(state)?;
+    let workspace_io = lock_workspace_io(state)?;
+    workspace_io.require_active(&path)?;
     media_relink::missing(&path, &argument(args, 1)?)
 }
 
@@ -7416,16 +7423,15 @@ fn stop_ndi_output(state: &AppState, screen_id: Value) -> Result<Value, String> 
 }
 
 fn stop_all_ndi_outputs(state: &AppState) -> Result<Value, String> {
-    let ids = state
-        .ndi
-        .lock()
-        .map_err(|_| "NDI state is unavailable.".to_string())?
-        .active_output_ids();
-    state
-        .ndi
-        .lock()
-        .map_err(|_| "NDI state is unavailable.".to_string())?
-        .stop_all();
+    let ids = {
+        let mut ndi = state
+            .ndi
+            .lock()
+            .map_err(|_| "NDI state is unavailable.".to_string())?;
+        let ids = ndi.active_output_ids();
+        ndi.stop_all();
+        ids
+    };
     for id in ids {
         clear_native_audio_source(state, &id)?;
     }
@@ -8058,7 +8064,14 @@ fn set_display_output_visibility(
 ) -> Result<Value, String> {
     let screen_ids = screen_ids
         .as_array()
-        .ok_or_else(|| "Display output screen ids must be an array.".to_string())?;
+        .ok_or_else(|| "Display output screen ids must be an array.".to_string())?
+        .iter()
+        .map(|id| {
+            id.as_str()
+                .filter(|value| !value.trim().is_empty())
+                .ok_or("Display output screen id must be non-empty.")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let visible = visible
         .as_bool()
         .ok_or_else(|| "Display output visibility must be a boolean.".to_string())?;
@@ -8071,20 +8084,15 @@ fn set_display_output_visibility(
         .lock()
         .map_err(|_| "Output state is unavailable.".to_string())?;
     let labels = screen_ids
-        .iter()
-        .map(|screen_id| {
-            let screen_id = screen_id
-                .as_str()
-                .filter(|value| !value.trim().is_empty())
-                .ok_or_else(|| "Display output screen id must be non-empty.".to_string())?;
-            Ok(outputs.get_mut(screen_id).map(|output| {
-                output.active = visible;
-                output.clone()
-            }))
+        .into_iter()
+        .filter_map(|screen_id| {
+            let output = outputs.get_mut(screen_id)?;
+            output.active = visible;
+            Some(output.clone())
         })
-        .collect::<Result<Vec<_>, String>>()?;
+        .collect::<Vec<_>>();
     drop(outputs);
-    for output in labels.into_iter().flatten() {
+    for output in labels {
         if let Some(window) = app.get_window(&output.window_label) {
             let control = app.get_window(&display_control_window_label(&output.source_screen_id));
             if visible {

@@ -170,6 +170,33 @@ pub(super) struct Control {
     pending: Vec<(String, Value)>,
 }
 
+struct ControllerLease<'a> {
+    control: &'a Mutex<Control>,
+    sink: &'a Arc<Sink>,
+    shutdown: bool,
+}
+
+impl Drop for ControllerLease<'_> {
+    fn drop(&mut self) {
+        let _ = self.sink.stream.shutdown(Shutdown::Both);
+        let mut control = self.control.locked();
+        if !control
+            .sink
+            .as_ref()
+            .is_some_and(|sink| Arc::ptr_eq(sink, self.sink))
+        {
+            return;
+        }
+        control.controller = None;
+        control.sink = None;
+        if self.shutdown {
+            control.lifecycle.shutdown();
+        } else {
+            control.lifecycle.detach(Instant::now());
+        }
+    }
+}
+
 /// Forwards the allowed host events to the controller and drops the rest.
 pub(super) struct OutputEvents(pub Arc<Mutex<Control>>);
 
@@ -544,6 +571,11 @@ impl Shared {
             control.sink = Some(sink.clone());
             std::mem::take(&mut control.pending)
         };
+        let mut lease = ControllerLease {
+            control: &self.control,
+            sink: &sink,
+            shutdown: false,
+        };
         let welcome = FromOutput::Welcome {
             version: VERSION,
             pid: std::process::id(),
@@ -555,7 +587,6 @@ impl Shared {
                 && write_message(&mut &sink.stream, &FromOutput::Event { event, payload }).is_ok();
         }
         drop(hello_writer);
-        let mut shutdown = false;
         if live {
             loop {
                 let message = match read_message::<ToOutput>(&mut sink.as_ref()) {
@@ -583,7 +614,7 @@ impl Shared {
                     }
                     ToOutput::Ping => FromOutput::Pong,
                     ToOutput::Shutdown => {
-                        shutdown = true;
+                        lease.shutdown = true;
                         break;
                     }
                     ToOutput::Hello { .. } | ToOutput::Monitor { .. } => FromOutput::Reject {
@@ -600,15 +631,6 @@ impl Shared {
                     break;
                 }
             }
-        }
-        let _ = sink.stream.shutdown(Shutdown::Both);
-        let mut control = self.control.locked();
-        control.controller = None;
-        control.sink = None;
-        if shutdown {
-            control.lifecycle.shutdown();
-        } else {
-            control.lifecycle.detach(Instant::now());
         }
     }
 }
@@ -742,12 +764,7 @@ fn main_loop(listener: &TcpListener, shared: &Arc<Shared>, queue: &Receiver<Task
                 let _ = std::thread::Builder::new()
                     .name("orbit-output-connection".into())
                     .spawn(move || {
-                        if catch_unwind(AssertUnwindSafe(|| shared.serve(stream))).is_err() {
-                            let mut control = shared.control.locked();
-                            control.controller = None;
-                            control.sink = None;
-                            control.lifecycle.detach(Instant::now());
-                        }
+                        let _ = catch_unwind(AssertUnwindSafe(|| shared.serve(stream)));
                     });
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}

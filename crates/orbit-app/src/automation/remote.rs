@@ -3,6 +3,7 @@ use crate::services::entries;
 use crate::state::runtime::Runtime;
 use gpui::{App, AppContext};
 use serde_json::{json, Value};
+use std::time::{Duration, Instant};
 fn report(runtime: &Runtime, request: &Value, result: Result<(), String>, cx: &mut App) {
     if !request["requestId"].is_string() {
         if let Err(error) = result {
@@ -202,22 +203,27 @@ fn dispatch(runtime: &Runtime, request: &Value, cx: &mut App) {
 pub fn macro_plan(
     workspace: &impl orbit_host::WorkspaceRead,
     id: &str,
-) -> Result<Vec<(f64, Value)>, String> {
+) -> Result<Vec<(Duration, Value)>, String> {
     fn expand(
         workspace: &impl orbit_host::WorkspaceRead,
         actions: &[Value],
-        base: f64,
+        base: Duration,
         depth: u32,
-        plan: &mut Vec<(f64, Value)>,
+        plan: &mut Vec<(Duration, Value)>,
     ) -> Result<(), String> {
         if depth > super::runner::MAX_DEPTH {
             return Err("Automation nesting depth limit of 8 was exceeded.".into());
         }
         for action in actions.iter().filter(|a| a["enabled"] != false) {
-            let delay = action["delaySeconds"].as_f64().unwrap_or(0.);
-            if !delay.is_finite() || delay < 0. {
-                return Err("automation.macros.delayInvalid".into());
+            let delay = match &action["delaySeconds"] {
+                Value::Null => Some(Duration::ZERO),
+                seconds => seconds
+                    .as_f64()
+                    .and_then(|v| Duration::try_from_secs_f64(v).ok()),
             }
+            .and_then(|delay| base.checked_add(delay))
+            .filter(|total| Instant::now().checked_add(*total).is_some())
+            .ok_or("automation.macros.delayInvalid")?;
             if action["type"] == "macro" {
                 let macros = entries(&workspace["macros"]);
                 let target = macros
@@ -227,14 +233,14 @@ pub fn macro_plan(
                 expand(
                     workspace,
                     &entries(&target["actions"]),
-                    base + delay,
+                    delay,
                     depth + 1,
                     plan,
                 )?;
             } else {
                 let mut action = action.clone();
                 action["delaySeconds"] = json!(0);
-                plan.push((base + delay, action));
+                plan.push((delay, action));
             }
         }
         Ok(())
@@ -245,7 +251,13 @@ pub fn macro_plan(
         .find(|m| m["id"] == id)
         .ok_or("Macro is unavailable in the active workspace.")?;
     let mut plan = Vec::new();
-    expand(workspace, &entries(&target["actions"]), 0., 0, &mut plan)?;
+    expand(
+        workspace,
+        &entries(&target["actions"]),
+        Duration::ZERO,
+        0,
+        &mut plan,
+    )?;
     if plan.is_empty() {
         return Err("Macro has no enabled actions.".into());
     }
@@ -268,7 +280,7 @@ fn macro_run(runtime: &Runtime, request: &Value, cx: &mut App) {
     let load = runtime.content.read(cx).load_generation;
     cx.spawn(async move |cx| {
         // Actions that fall due together run as one list, so they keep their order.
-        let mut batches: Vec<(f64, Vec<Value>)> = Vec::new();
+        let mut batches: Vec<(Duration, Vec<Value>)> = Vec::new();
         for (delay, action) in plan {
             match batches.iter_mut().find(|(at, _)| *at == delay) {
                 Some((_, actions)) => actions.push(action),
@@ -278,10 +290,8 @@ fn macro_run(runtime: &Runtime, request: &Value, cx: &mut App) {
         let jobs = batches.into_iter().map(|(delay, actions)| {
             let (runtime, cx, path) = (runtime.clone(), cx.clone(), path.clone());
             async move {
-                if delay > 0. {
-                    cx.background_executor()
-                        .timer(std::time::Duration::from_secs_f64(delay))
-                        .await;
+                if !delay.is_zero() {
+                    cx.background_executor().timer(delay).await;
                 }
                 let (sender, answer) = futures::channel::oneshot::channel();
                 cx.update(|cx| {
