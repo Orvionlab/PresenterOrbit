@@ -29,7 +29,7 @@ After the operator agrees, the file goes through the same outbox as the other re
 
 ## What is not covered
 
-On macOS and Linux, crashes in native code and hangs leave no report. On Windows these leave none: a hang of the output process, and a crash that Windows ends at once without telling the process (fail fast). FFmpeg runs as a separate program, so its own crashes give no crash file either. No report comes from a startup that fails before the reporter is installed (missing Sample Content, a failed transfer of old application data), or one with an unreadable `settings.json`, since the consent is in that file.
+On macOS and Linux, crashes in native code and hangs leave no report. On Windows these leave none: a hang of the output process, and a crash that Windows ends at once without telling the process (fail fast). Crashes in the video libraries that Orbit loads are covered; those of the separate FFmpeg program that it starts for some tasks are not. No report comes from a startup that fails before the reporter is installed (missing Sample Content, a failed transfer of old application data), or one with an unreadable `settings.json`, since the consent is in that file.
 
 ## Setup
 
