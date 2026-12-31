@@ -1023,7 +1023,7 @@ pub fn display_text(text: &str, style: &Value) -> String {
             let mut previous_word = false;
             let mut result = String::new();
             for c in text.chars() {
-                let word = c.is_ascii_alphanumeric() || c == '_';
+                let word = c.is_alphanumeric() || c == '_';
                 if !previous_word && c.is_alphabetic() {
                     result.extend(c.to_uppercase());
                 } else {

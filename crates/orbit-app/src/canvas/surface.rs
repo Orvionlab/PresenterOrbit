@@ -494,7 +494,10 @@ impl Element for Surface {
                     let p = Point::new(event.position.x.into(), event.position.y.into())
                         .minus(view.origin);
                     if !view.editor.guides_hidden && on_ruler(p) {
-                        return true;
+                        return matches!(
+                            event.button,
+                            gpui::MouseButton::Left | gpui::MouseButton::Middle
+                        );
                     }
                     if event.button == gpui::MouseButton::Left
                         && event.click_count == 2

@@ -1157,15 +1157,14 @@ pub(crate) fn apply_capitalization(text: &str, capitalization: &str) -> String {
 
 fn capitalize_word_boundaries(text: &str) -> String {
     let mut output = String::with_capacity(text.len());
-    let mut previous_ascii_word = false;
+    let mut previous_word = false;
     for character in text.chars() {
-        let current_ascii_word = character.is_ascii_alphanumeric() || character == '_';
-        if character.is_alphabetic() && current_ascii_word != previous_ascii_word {
+        if !previous_word && character.is_alphabetic() {
             output.extend(character.to_uppercase());
         } else {
             output.push(character);
         }
-        previous_ascii_word = current_ascii_word;
+        previous_word = character.is_alphanumeric() || character == '_';
     }
     output
 }
@@ -1290,13 +1289,12 @@ pub(crate) fn transform_text_runs(
             .collect();
     }
     if capitalization == "Start Case" || capitalization == "Title Case" {
-        let mut previous_ascii_word = false;
+        let mut previous_word = false;
         chars = chars
             .into_iter()
             .flat_map(|(c, format)| {
-                let word = c.is_ascii_alphanumeric() || c == '_';
-                let uppercase = c.is_alphabetic() && word != previous_ascii_word;
-                previous_ascii_word = word;
+                let uppercase = !previous_word && c.is_alphabetic();
+                previous_word = c.is_alphanumeric() || c == '_';
                 let converted: Vec<char> = if uppercase {
                     c.to_uppercase().collect()
                 } else {

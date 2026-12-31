@@ -506,7 +506,9 @@ pub fn validate_recents(value: Option<&Value>) -> Result<(), String> {
         let id = id
             .as_str()
             .ok_or("A recent transition must be an effect id.")?;
-        catalog_entry(id).ok_or("A recent transition is not a library effect.")?;
+        let id = catalog_entry(id)
+            .ok_or("A recent transition is not a library effect.")?
+            .id;
         if seen.contains(&id) {
             return Err("Recent transitions must not repeat.".into());
         }

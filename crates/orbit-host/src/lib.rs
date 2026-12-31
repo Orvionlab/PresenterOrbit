@@ -2948,7 +2948,8 @@ fn export_presentation(
     let mut io = lock_workspace_io(state)?;
     io.require_revision(&path, revision)?;
     let current = presentation_export::prepare(&workspace::read_workspace(&path)?, &request)?;
-    if current.text != prepared.text
+    if current.slide_count != prepared.slide_count
+        || current.text != prepared.text
         || current.scenes != prepared.scenes
         || current.dimensions != prepared.dimensions
     {
@@ -2956,7 +2957,7 @@ fn export_presentation(
     }
     presentation_export::write_export(&current, &request.format, &destination)?;
     Ok(
-        json!({"canceled": false, "destinationPath": destination, "slideCount": if request.format == "text" { current.text.matches("--- Slide ").count() } else { current.scenes.len() }}),
+        json!({"canceled": false, "destinationPath": destination, "slideCount": current.slide_count}),
     )
 }
 /// Where ProPresenter keeps folder workspaces, when it is installed for this user.

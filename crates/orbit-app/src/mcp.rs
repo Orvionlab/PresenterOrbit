@@ -297,7 +297,10 @@ fn tools() -> Vec<Value> {
         "inputSchema":{
             "type":"object", "additionalProperties":false,
             "required":["workspaceId","title","libraryId","themeLayoutId","width","height"],
-            "oneOf":[{"required":["slides"],"not":{"required":["lyricResultId"]}},{"required":["lyricResultId"],"not":{"required":["arrangement"]}}],
+            "oneOf":[
+                {"required":["slides"],"not":{"required":["lyricResultId"]}},
+                {"required":["lyricResultId"],"not":{"anyOf":[{"required":["slides"]},{"required":["arrangement"]}]}}
+            ],
             "properties":{
                 "workspaceId":{"type":"string","description":"Workspace ID from list_libraries or list_themes."},
                 "title":{"type":"string","minLength":1},

@@ -19,6 +19,7 @@ pub struct ExportRequest {
 }
 
 pub struct PreparedExport {
+    pub slide_count: usize,
     pub text: String,
     pub scenes: Vec<Value>,
     pub dimensions: Vec<(usize, usize)>,
@@ -392,6 +393,7 @@ fn prepare_slides(
         );
     }
     Ok(PreparedExport {
+        slide_count: slides.len(),
         text,
         scenes,
         dimensions,

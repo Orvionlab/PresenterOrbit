@@ -402,13 +402,9 @@ fn resolve_workspace(path: &Path, mut workspace: Value) -> Result<Value, String>
     );
     root.insert("playlist".into(), playlists);
     validate_library_membership(root, &presentations_in(root)?)?;
-    for theme in root
-        .get_mut("themes")
-        .and_then(Value::as_array_mut)
-        .ok_or("Workspace themes must be an array.")?
-    {
-        normalize_propresentation_theme_opacity(theme);
-    }
+    root.get("themes")
+        .and_then(Value::as_array)
+        .ok_or("Workspace themes must be an array.")?;
     for (field, label) in [("stageLayouts", "Stage layouts"), ("masks", "masks")] {
         let documents = root
             .get_mut(field)
@@ -10028,12 +10024,9 @@ fn resolve_changed_records(
             resolve_managed_reference(folder, value)
         })?;
         match (key.as_str(), index) {
-            ("themes", Some(_)) => normalize_propresentation_theme_opacity(&mut target),
-            ("themes", None) => target
-                .as_array_mut()
-                .ok_or("Workspace themes must be an array.")?
-                .iter_mut()
-                .for_each(normalize_propresentation_theme_opacity),
+            ("themes", None) if !target.is_array() => {
+                return Err("Workspace themes must be an array.".into());
+            }
             ("stageLayouts" | "masks", Some(_)) => {
                 normalize_imported_canvas_documents(std::slice::from_mut(&mut target))?
             }
@@ -12088,38 +12081,6 @@ pub fn library_item_location(path: &Path, item_id: &str) -> Result<String, Strin
         Ok(path.to_string_lossy().into_owned())
     } else {
         Ok(String::new())
-    }
-}
-
-fn normalize_propresentation_theme_opacity(theme: &mut Value) {
-    if theme.get("sourceType").and_then(Value::as_str) != Some("propresenter") {
-        return;
-    }
-
-    let Some(slides) = theme.get_mut("slides").and_then(Value::as_array_mut) else {
-        return;
-    };
-
-    for slide in slides {
-        let Some(layers) = slide.get_mut("layers").and_then(Value::as_array_mut) else {
-            continue;
-        };
-        for layer in layers {
-            let Some(layer) = layer.as_object_mut() else {
-                continue;
-            };
-            normalize_fractional_opacity(layer, "opacity");
-            normalize_fractional_opacity(layer, "shadowOpacity");
-        }
-    }
-}
-
-fn normalize_fractional_opacity(layer: &mut Map<String, Value>, key: &str) {
-    let Some(value) = layer.get(key).and_then(Value::as_f64) else {
-        return;
-    };
-    if (0.0..=1.0).contains(&value) {
-        layer.insert(key.to_string(), json!(value * 100.0));
     }
 }
 

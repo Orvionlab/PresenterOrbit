@@ -176,9 +176,7 @@ pub(crate) fn prepare(
             let export = app
                 .state::<crate::external_presentation::ExternalPresentationService>()
                 .export_images(source, &root, size, progress)?;
-            if powerpoint.is_some() {
-                crate::powerpoint_import::validate_export(&root, &export)?;
-            }
+            crate::powerpoint_import::validate_export(&root, &export)?;
             export
                 .slides
                 .iter()
