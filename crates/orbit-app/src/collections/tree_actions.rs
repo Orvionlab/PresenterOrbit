@@ -163,29 +163,6 @@ pub fn commit_library_title(
     Some(spawn_persist(runtime, cx, request, |_, _, _| {}))
 }
 
-/// `reorderCollectionLibraries`.
-pub fn reordered_libraries(
-    libraries: &[Library],
-    dragged: &str,
-    target: &str,
-    after: bool,
-) -> Option<Vec<Library>> {
-    let mut reordered = libraries.to_vec();
-    let dragged_index = reordered.iter().position(|l| l.id == dragged)?;
-    reordered.iter().position(|l| l.id == target)?;
-    let moved = reordered.remove(dragged_index);
-    let target_index = reordered.iter().position(|l| l.id == target)?;
-    reordered.insert(
-        if after {
-            target_index + 1
-        } else {
-            target_index
-        },
-        moved,
-    );
-    Some(reordered)
-}
-
 pub fn reorder_libraries(
     runtime: &Runtime,
     cx: &mut App,
@@ -193,7 +170,12 @@ pub fn reorder_libraries(
     target: &str,
     after: bool,
 ) -> Option<Task<()>> {
-    reordered_libraries(&runtime.content.read(cx).libraries, dragged, target, after)?;
+    let content = runtime.content.read(cx);
+    if dragged == target {
+        return None;
+    }
+    content.library(dragged)?;
+    content.library(target)?;
     let (dragged, target) = (dragged.to_string(), target.to_string());
     Some(runtime.save_mutation(
         cx,
@@ -452,48 +434,32 @@ pub fn commit_playlist_title(
     Some(spawn_persist(runtime, cx, request, |_, _, _| {}))
 }
 
-/// The playlist order after dropping `dragged` on `target`, or `None` for an invalid drop.
-pub fn reordered_playlists(
+/// Whether `dragged` can be dropped on `target`.
+fn can_reorder_playlist(
     playlists: &[Playlist],
     dragged: &str,
     target: &str,
     mode: DropMode,
-) -> Option<Vec<Playlist>> {
-    let dragged_index = playlists.iter().position(|p| p.id == dragged)?;
-    let target_playlist = playlists.iter().find(|p| p.id == target)?;
-    if dragged == target || is_descendant(playlists, target, dragged) {
-        return None;
+) -> bool {
+    let Some(target_playlist) = playlists.iter().find(|p| p.id == target) else {
+        return false;
+    };
+    if dragged == target
+        || !playlists.iter().any(|p| p.id == dragged)
+        || is_descendant(playlists, target, dragged)
+    {
+        return false;
     }
     if mode == DropMode::Inside {
-        if !target_playlist.is_folder() {
-            return None;
-        }
-        let mut next = playlists.to_vec();
-        next[dragged_index].parent_id = target.to_string();
-        return Some(next);
+        return target_playlist.is_folder();
     }
-    let parent = if mode == DropMode::AfterRoot {
-        String::new()
-    } else {
-        target_playlist.parent_id.clone()
-    };
-    let mut moved = playlists[dragged_index].clone();
-    moved.parent_id = parent;
-    let mut without: Vec<Playlist> = playlists.to_vec();
-    without.remove(dragged_index);
-    let visible = visible_ids(&without);
+    let without: Vec<Playlist> = playlists
+        .iter()
+        .filter(|p| p.id != dragged)
+        .cloned()
+        .collect();
     let anchor = insertion_anchor(&without, target, mode);
-    let anchor_index = without.iter().position(|p| p.id == anchor)?;
-    if !visible.iter().any(|id| id == target) {
-        return None;
-    }
-    let at = if matches!(mode, DropMode::After | DropMode::AfterRoot) {
-        anchor_index + 1
-    } else {
-        anchor_index
-    };
-    without.insert(at, moved);
-    Some(without)
+    without.iter().any(|p| p.id == anchor) && visible_ids(&without).iter().any(|id| id == target)
 }
 
 pub fn reorder_playlists(
@@ -505,7 +471,9 @@ pub fn reorder_playlists(
 ) -> Option<Task<()>> {
     let playlists = &runtime.content.read(cx).playlists;
     for id in dragged {
-        reordered_playlists(playlists, id, target, mode)?;
+        if !can_reorder_playlist(playlists, id, target, mode) {
+            return None;
+        }
     }
     Some(runtime.save_mutation(
         cx,

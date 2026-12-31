@@ -1804,7 +1804,7 @@ impl MediaBin {
                 }
                 for index in row * columns..((row + 1) * columns).min(self.visible.len()) {
                     let item = self.rows[self.visible[index]].clone();
-                    line = line.child(self.cell(item, &selection, Some(&files), cx));
+                    line = line.child(self.cell(item, index + 1, &selection, Some(&files), cx));
                 }
                 if self.grid {
                     // Keep the last row's tiles at column width, as the CSS grid does.
@@ -1834,28 +1834,30 @@ impl MediaBin {
             .into_iter()
             .filter(|id| self.audio_item_selection.contains(id))
             .collect();
-        let items: Vec<Value> = range
+        let items: Vec<(usize, Value)> = range
             .filter_map(|index| {
                 self.audio_visible
                     .get(index)
-                    .and_then(|index| self.audio_rows.get(*index))
-                    .cloned()
+                    .and_then(|row| self.audio_rows.get(*row))
+                    .map(|item| (index + 1, item.clone()))
             })
             .collect();
         items
             .into_iter()
-            .map(|item| {
+            .map(|(number, item)| {
                 div()
                     .flex()
                     .w_full()
-                    .child(self.cell(item, &selection, None, cx))
+                    .child(self.cell(item, number, &selection, None, cx))
                     .into_any_element()
             })
             .collect()
     }
+    /// `index` is the number shown on the tile, counted from 1.
     fn cell(
         &mut self,
         item: Value,
+        index: usize,
         selection: &Arc<[String]>,
         files: Option<&Arc<[String]>>,
         cx: &mut Context<Self>,
@@ -1958,16 +1960,6 @@ impl MediaBin {
                 .get(&id)
                 .and_then(|details| details.metadata["durationSeconds"].as_f64()),
         );
-        let visible = if audio {
-            &self.audio_visible
-        } else {
-            &self.visible
-        };
-        let rows = if audio { &self.audio_rows } else { &self.rows };
-        let index = visible
-            .iter()
-            .position(|index| rows[*index]["id"] == id)
-            .map_or(1, |index| index + 1);
         // `.thumb-preview` + `<footer>` of `MediaCard`: a 16:9 box with the picture, the clock chip, then the number and title.
         let table = (!grid && !audio).then(|| self.table_row(&item, index, cx));
         let visual_asset = matches!(item["type"].as_str(), Some("image" | "video"));
@@ -2263,7 +2255,8 @@ impl MediaBin {
                 // Centred in the gap to the neighbour, like the slide drop marker.
                 let thickness = gpui::px(2.);
                 let columns = self.grid_columns.max(1);
-                let space = if (index - 1) % columns == 0 && !after || index % columns == 0 && after
+                let space = if (index - 1).is_multiple_of(columns) && !after
+                    || index.is_multiple_of(columns) && after
                 {
                     theme.metrics.space_sm
                 } else {

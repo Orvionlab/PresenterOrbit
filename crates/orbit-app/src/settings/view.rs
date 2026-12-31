@@ -535,6 +535,40 @@ impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
         let t = *cx.global::<Translator>();
+        let status = self.status.clone();
+        let overlays = self.output_target_overlays(cx);
+        if self.standalone.is_some() {
+            let body = self.body(window, cx);
+            let capture = (self.video.section != VideoSection::Patterns)
+                .then(|| self.capture_panel(window, cx));
+
+            let content = div()
+                .id("screens-content")
+                .flex()
+                .flex_col()
+                .children(status.map(|status| {
+                    div()
+                        .id("settings-status")
+                        .p(theme.metrics.panel_padding)
+                        .text_color(theme.colors.warning)
+                        .child(status)
+                }))
+                .child(content_column(body))
+                .child(content_column(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .p(theme.metrics.panel_padding)
+                        .gap(theme.metrics.panel_gap)
+                        .children(capture)
+                        .child(self.ndi_section(cx))
+                        .into_any_element(),
+                ));
+            return scroll_area("screens-scroll", content, window, cx)
+                .size_full()
+                .children(overlays)
+                .into_any_element();
+        }
         let rows: Vec<AnyElement> = PANELS
             .iter()
             .map(|(id, glyph, label)| {
@@ -603,40 +637,6 @@ impl Render for SettingsView {
             .flex_col()
             .gap(gpui::px(1.))
             .children(rows);
-        let status = self.status.clone();
-        let overlays = self.output_target_overlays(cx);
-        if self.standalone.is_some() {
-            let body = self.body(window, cx);
-            let capture = (self.video.section != VideoSection::Patterns)
-                .then(|| self.capture_panel(window, cx));
-
-            let content = div()
-                .id("screens-content")
-                .flex()
-                .flex_col()
-                .children(status.map(|status| {
-                    div()
-                        .id("settings-status")
-                        .p(theme.metrics.panel_padding)
-                        .text_color(theme.colors.warning)
-                        .child(status)
-                }))
-                .child(content_column(body))
-                .child(content_column(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .p(theme.metrics.panel_padding)
-                        .gap(theme.metrics.panel_gap)
-                        .children(capture)
-                        .child(self.ndi_section(cx))
-                        .into_any_element(),
-                ));
-            return scroll_area("screens-scroll", content, window, cx)
-                .size_full()
-                .children(overlays)
-                .into_any_element();
-        }
         let (search, query) = self.search_control(window, cx);
         let searching = !query.trim().is_empty();
         let body = if searching {

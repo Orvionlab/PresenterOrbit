@@ -835,6 +835,7 @@ impl SlideCanvas {
             .collect();
         self.editor.rows.thumbs.retain(|key, _| used.contains(key));
         let (groups, markers) = self.slide_groups(count, cx);
+        let disabled = self.disabled_slides(cx);
         let grouped = self.kind == DocumentKind::Slide;
         let mut list = div().flex().flex_col().w_full();
         let mut slides = slides.into_iter().enumerate();
@@ -889,16 +890,24 @@ impl SlideCanvas {
                 continue;
             }
             for (index, slide) in run {
-                list =
-                    list.child(self.slide_tile(&owner, index, count, slide.value, slide.label, cx));
+                let off = disabled.contains(&slide.value);
+                list = list.child(self.slide_tile(
+                    &owner,
+                    (index, count),
+                    slide.value,
+                    slide.label,
+                    off,
+                    cx,
+                ));
             }
         }
         list.id("authoring-slide-thumbs").into_any_element()
     }
 
-    pub(super) fn slide_disabled(&self, id: &str, cx: &Context<Self>) -> bool {
+    /// The ids of the disabled slides of the open presentation.
+    fn disabled_slides(&self, cx: &Context<Self>) -> HashSet<String> {
         if self.kind != DocumentKind::Slide {
-            return false;
+            return HashSet::new();
         }
         let content = self.runtime.content.read(cx);
         self.editor
@@ -911,11 +920,11 @@ impl SlideCanvas {
                     .map(|item| item.value.as_ref())
             })
             .and_then(|item| item["slides"].as_array())
-            .is_some_and(|slides| {
-                slides
-                    .iter()
-                    .any(|slide| slide["id"] == id && slide["disabled"] == true)
-            })
+            .into_iter()
+            .flatten()
+            .filter(|slide| slide["disabled"] == true)
+            .filter_map(|slide| slide["id"].as_str().map(str::to_string))
+            .collect()
     }
 
     pub(super) fn document_slide_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -934,8 +943,11 @@ impl SlideCanvas {
                 .borrow_mut()
                 .retain(|(lane, index), _| *lane != Lane::Slides || *index < count);
         }
+        let disabled = self.disabled_slides(cx);
         for (index, (owner, slide, title)) in choices.into_iter().enumerate() {
-            list = list.child(self.slide_tile(&owner, index, count, slide, title.into(), cx));
+            let off = disabled.contains(&slide);
+            list =
+                list.child(self.slide_tile(&owner, (index, count), slide, title.into(), off, cx));
         }
         list.into_any_element()
     }
@@ -943,10 +955,10 @@ impl SlideCanvas {
     fn slide_tile(
         &mut self,
         owner: &str,
-        index: usize,
-        count: usize,
+        (index, count): (usize, usize),
         id: String,
         label: SharedString,
+        disabled: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let theme = *cx.theme();
@@ -962,7 +974,6 @@ impl SlideCanvas {
         let active = owner == self.theme_id && id == self.slide_id;
         let selected = active
             || (self.kind == DocumentKind::Slide && self.editor.rows.slide_selection.contains(&id));
-        let disabled = self.slide_disabled(&id, cx);
         let (preview, aspect) = self
             .thumb(owner, &id, cx)
             .map_or((None, 16. / 9.), |(preview, aspect)| {

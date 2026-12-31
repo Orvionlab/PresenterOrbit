@@ -1312,19 +1312,21 @@ impl Panels {
                     ),
             );
         }
-        let mut details = div()
-            .id("message-details")
-            .debug_selector(|| "message-details".into())
-            .flex()
-            .flex_col()
-            .gap(theme.metrics.space_sm)
-            .p(theme.metrics.space_sm)
-            .pr(theme.metrics.space_sm + theme.metrics.space_md);
-        if self.editor.is_some() {
-            details = self.message_details(details, &workspace, window, cx);
-        } else {
-            details = details.child(EmptyState::new(t.t("automation.messages.selectMessage")));
-        }
+        let details = self.details_open.then(|| {
+            let details = div()
+                .id("message-details")
+                .debug_selector(|| "message-details".into())
+                .flex()
+                .flex_col()
+                .gap(theme.metrics.space_sm)
+                .p(theme.metrics.space_sm)
+                .pr(theme.metrics.space_sm + theme.metrics.space_md);
+            if self.editor.is_some() {
+                self.message_details(details, &workspace, window, cx)
+            } else {
+                details.child(EmptyState::new(t.t("automation.messages.selectMessage")))
+            }
+        });
         div()
             .id("messages-panel")
             .flex()
@@ -1442,7 +1444,7 @@ impl Panels {
                             .min_h_0()
                             .overflow_y_scroll()
                             .track_scroll(&self.message_detail_scroll)
-                            .when(self.details_open, |region| region.child(details)),
+                            .children(details),
                     )
                     .when(self.details_open, |viewport| {
                         viewport.child(

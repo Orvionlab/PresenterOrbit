@@ -962,41 +962,25 @@ pub fn set_entry_arrangement(
     Some(runtime.save_mutation(cx, Kind::Playlist, mutation))
 }
 
-/// `commitPlaylistDocumentReorder`: moves the entries at `sources` so they start at `drop_index` in the list
-/// without them. Returns `None` for a drop that changes nothing.
-pub fn reordered_entries(
-    entries: &[Entry],
+/// The valid `sources` in order, and where they start in the list without them. `None` for a drop that changes
+/// nothing.
+fn entry_reorder(
+    count: usize,
     sources: &[usize],
     drop_index: usize,
-) -> Option<(Vec<Entry>, usize)> {
+) -> Option<(Vec<usize>, usize)> {
     let mut valid: Vec<usize> = sources
         .iter()
         .copied()
-        .filter(|index| *index < entries.len())
+        .filter(|index| *index < count)
         .collect();
     valid.sort_unstable();
     valid.dedup();
-    if valid.is_empty() {
-        return None;
-    }
-    let moved: Vec<Entry> = valid.iter().map(|index| entries[*index].clone()).collect();
-    let remaining: Vec<Entry> = entries
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| !valid.contains(index))
-        .map(|(_, entry)| entry.clone())
-        .collect();
-    let next = drop_index.min(remaining.len());
+    let first = *valid.first()?;
+    let next = drop_index.min(count - valid.len());
     // Dropping a contiguous block where it already is changes nothing.
     let contiguous = valid.windows(2).all(|pair| pair[1] == pair[0] + 1);
-    if contiguous && next == valid[0] {
-        return None;
-    }
-    let mut result = remaining;
-    for (offset, entry) in moved.into_iter().enumerate() {
-        result.insert(next + offset, entry);
-    }
-    Some((result, next))
+    (!contiguous || next != first).then_some((valid, next))
 }
 
 /// Reorders playlist entries by dragging them. The mutation quotes the position and complete entry of every
@@ -1009,14 +993,7 @@ pub fn reorder_entries(
     drop_index: usize,
 ) -> Option<Task<()>> {
     let playlist = runtime.content.read(cx).playlist(playlist_id)?.clone();
-    let (_, next_index) = reordered_entries(&playlist.entries, sources, drop_index)?;
-    let mut valid: Vec<usize> = sources
-        .iter()
-        .copied()
-        .filter(|i| *i < playlist.entries.len())
-        .collect();
-    valid.sort_unstable();
-    valid.dedup();
+    let (valid, next_index) = entry_reorder(playlist.entries.len(), sources, drop_index)?;
     let remaining_count = playlist.entries.len() - valid.len();
     if remaining_count == 0 {
         return None;

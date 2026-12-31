@@ -70,19 +70,9 @@ impl Search {
     }
 }
 
-/// `getSearchTerms`.
-pub fn search_terms(query: &str) -> Vec<String> {
-    query
-        .trim()
-        .to_lowercase()
-        .split_whitespace()
-        .map(str::to_string)
-        .collect()
-}
-
 /// An empty query browses the complete library, independently of index readiness.
 pub fn search_results(content: &Content, search: &Search) -> Vec<Item> {
-    let mut found: Vec<Item> = if search_terms(&search.query).is_empty() {
+    let mut found: Vec<Item> = if search.query.trim().is_empty() {
         content.items.iter().cloned().collect()
     } else if let Some(result) = search.result.as_ref().filter(|result| {
         result.query == search.query && result.items_generation == content.items_generation

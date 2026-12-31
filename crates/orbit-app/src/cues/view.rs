@@ -792,6 +792,14 @@ impl CueView {
         let scroll = restored.unwrap_or_else(|| self.playlist_scroll.logical_scroll_top());
         self.playlist_rows.clear();
         if self.continuous {
+            let mut documents = HashMap::new();
+            for (index, document) in self.documents.iter().enumerate() {
+                documents.entry(document.entry.as_str()).or_insert(index);
+            }
+            let mut cue_rows = vec![Vec::new(); self.documents.len()];
+            for (row, (document, _, _)) in self.rows.iter().enumerate() {
+                cue_rows[*document].push(row);
+            }
             if let Some(playlist) = self
                 .runtime
                 .content
@@ -804,18 +812,9 @@ impl CueView {
                     }
                     self.playlist_rows
                         .push(PlaylistRow::Marker(Box::new(entry.clone()), index));
-                    if let Some(document) = self
-                        .documents
-                        .iter()
-                        .position(|document| document.entry == entry.id)
-                    {
-                        self.playlist_rows.extend(
-                            self.rows
-                                .iter()
-                                .enumerate()
-                                .filter(|(_, (doc, _, _))| *doc == document)
-                                .map(|(row, _)| PlaylistRow::Cues(row)),
-                        );
+                    if let Some(document) = documents.get(entry.id.as_str()) {
+                        self.playlist_rows
+                            .extend(cue_rows[*document].iter().copied().map(PlaylistRow::Cues));
                     }
                 }
             }
