@@ -201,8 +201,7 @@ pub(crate) struct AutomationPresentationUpdate {
 
 struct PreparedBuild {
     step: u64,
-    due_at_ms: i64,
-    anchor_step: Option<u64>,
+    anchor_step: u64,
     delay: Duration,
 }
 
@@ -501,13 +500,10 @@ impl NativeAutomationScheduler {
             .filter_map(|build| {
                 Some(ScheduledBuild {
                     step: build.step,
-                    due_at: match build.anchor_step {
-                        Some(anchor) => self
-                            .build_step_started
-                            .get(&anchor)?
-                            .saturating_add(build.delay),
-                        None => monotonic_deadline(build.due_at_ms, wall_now_ms, monotonic_now),
-                    },
+                    due_at: self
+                        .build_step_started
+                        .get(&build.anchor_step)?
+                        .saturating_add(build.delay),
                 })
             })
             .collect();
@@ -1554,9 +1550,9 @@ fn parse_builds(
     let values = value
         .and_then(Value::as_array)
         .ok_or_else(|| "Automation builds must be an array.".to_string())?;
-    let Some(started_at_ms) = started_at_ms else {
+    if started_at_ms.is_none() {
         return Ok(Vec::new());
-    };
+    }
     Ok(values
         .iter()
         .filter_map(|value| {
@@ -1565,8 +1561,7 @@ fn parse_builds(
             let delay_seconds = finite_number(document.get("delaySeconds"))?.max(0.0);
             Some(PreparedBuild {
                 step,
-                due_at_ms: add_seconds(started_at_ms, delay_seconds),
-                anchor_step: document.get("anchorStep").and_then(Value::as_u64),
+                anchor_step: document.get("anchorStep")?.as_u64()?,
                 delay: Duration::from_secs_f64(delay_seconds.min(u32::MAX as f64)),
             })
         })

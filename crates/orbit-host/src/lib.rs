@@ -1344,7 +1344,7 @@ fn mutate_screen_config(
     let persisted = saved_workspace
         .as_ref()
         .map(|workspace| effective_workspace_screens(workspace, &settings))
-        .unwrap_or_else(|| native_screen_config_for_mutation(&settings));
+        .unwrap_or_else(|| settings["screenConfig"].clone());
     let live = lock_output_snapshot_state(&state.output_snapshot)?
         .cache
         .as_ref()
@@ -1520,13 +1520,6 @@ fn mutate_screen_config(
         response["runtimeError"] = json!(error);
     }
     Ok(response)
-}
-
-fn native_screen_config_for_mutation(settings: &Value) -> Value {
-    settings
-        .get("screenConfig")
-        .cloned()
-        .unwrap_or_else(|| settings::normalize_screen_config_value(&Value::Null))
 }
 
 fn mutation_requires_runtime_apply(mutation: &Value) -> bool {
@@ -6979,12 +6972,6 @@ fn prerender_next_output_frames(state: &AppState, target: u64) -> Result<(), Str
             width,
             height,
         };
-        if rendered
-            .get(&key)
-            .is_some_and(|cached: &CachedPrerenderedFrame| cached.frame.is_some())
-        {
-            continue;
-        }
         let Some(content) = next_outputs.get(&source_screen_id) else {
             continue;
         };

@@ -2389,7 +2389,6 @@ struct PcmRingSlot {
     generation: UnsafeCell<u64>,
 }
 
-unsafe impl Send for PcmRingSlot {}
 unsafe impl Sync for PcmRingSlot {}
 
 impl PcmRingSlot {
@@ -2421,9 +2420,6 @@ struct PcmRing {
     dropped_blocks: AtomicU64,
     max_samples: usize,
 }
-
-unsafe impl Send for PcmRing {}
-unsafe impl Sync for PcmRing {}
 
 impl PcmRing {
     fn new(channels: usize) -> Self {
@@ -3239,9 +3235,6 @@ fn advance_ndi_queue(queue: &mut VecDeque<NativePcmBlock>, end: Instant) {
             .as_secs_f64()
             .mul_add(block.sample_rate.max(1) as f64, 0.0)
             .ceil() as usize;
-        if frames == 0 {
-            return;
-        }
         if frames >= block.remaining_frames() {
             queue.pop_front();
         } else {

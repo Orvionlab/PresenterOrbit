@@ -257,20 +257,9 @@ fn names(records: &[&Value]) -> Vec<Value> {
         .collect()
 }
 
-/// Counts and lists what a full import of `content` would create.
-pub fn inventory(content: &Value) -> Value {
+/// Counts and lists what a full import of `content` would create, next to the scanned `libraries`.
+pub fn inventory(content: &Value, libraries: Vec<Value>) -> Value {
     let len = |key: &str| content[key].as_array().map_or(0, Vec::len);
-    let libraries = content["libraries"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|library| {
-            json!({
-                "title": library["title"],
-                "presentations": library["itemIds"].as_array().map_or(0, Vec::len),
-            })
-        })
-        .collect::<Vec<_>>();
     let counts = json!({
         "playlists": len("playlist"),
         "media": len("media"),

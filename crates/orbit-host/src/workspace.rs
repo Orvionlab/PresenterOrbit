@@ -12560,9 +12560,9 @@ pub fn scan_pro_presenter_workspace(source: &Path) -> Result<Value, String> {
         &selection,
         &|_, _, _| {},
     )?;
-    let mut inventory = crate::workspace_import_selection::inventory(&content);
-    inventory["libraries"] = Value::Array(libraries);
-    Ok(inventory)
+    Ok(crate::workspace_import_selection::inventory(
+        &content, libraries,
+    ))
 }
 
 /// Imports a ProPresenter workspace; missing media keep referencing their original files.

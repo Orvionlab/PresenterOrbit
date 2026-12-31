@@ -1259,7 +1259,6 @@ fn merge_collection(
         }
         let status = match positions.get(id).copied() {
             None => {
-                positions.insert(id.to_string(), destination.len());
                 destination.push(source_item.clone());
                 *added += 1;
                 "added"
