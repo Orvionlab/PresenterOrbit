@@ -90,21 +90,30 @@ impl ErrorReportsNotice {
         })
         .detach();
     }
+}
 
-    fn crash_lines(&self, t: Translator) -> Vec<String> {
-        self.crashes
-            .iter()
-            .map(|crash| {
-                let key = match (crash.process.as_str(), crash.kind.as_str()) {
-                    (_, "hang") => "crashReport.hang",
-                    ("output", _) => "crashReport.output",
-                    _ => "crashReport.app",
-                };
-                let time = chrono::DateTime::<chrono::Local>::from(crash.time);
-                t.format(key, &[("time", &time.format("%Y-%m-%d %H:%M").to_string())])
-            })
-            .collect()
-    }
+/// What happened, and what the crash files hold.
+pub fn crash_texts(crashes: &[Crash], t: Translator) -> Vec<String> {
+    let bytes: u64 = crashes.iter().map(|crash| crash.bytes).sum();
+    let size = format!("{:.1} MB", bytes as f64 / 1_000_000.);
+    let mut texts: Vec<String> = crashes
+        .iter()
+        .map(|crash| {
+            let key = match (crash.process.as_str(), crash.kind.as_str()) {
+                (_, "hang") => "crashReport.hang",
+                ("output", _) => "crashReport.output",
+                _ => "crashReport.app",
+            };
+            let time = chrono::DateTime::<chrono::Local>::from(crash.time);
+            t.format(key, &[("time", &time.format("%Y-%m-%d %H:%M").to_string())])
+        })
+        .collect();
+    texts.extend([
+        t.t("crashReport.purpose"),
+        t.format("crashReport.contents", &[("size", &size)]),
+        t.t("crashReport.private"),
+    ]);
+    texts
 }
 
 impl Render for ErrorReportsNotice {
@@ -123,17 +132,9 @@ impl Render for ErrorReportsNotice {
                 "errorReports.on",
             )
         } else {
-            let bytes: u64 = self.crashes.iter().map(|crash| crash.bytes).sum();
-            let size = format!("{:.1} MB", bytes as f64 / 1_000_000.);
-            let mut texts = self.crash_lines(t);
-            texts.extend([
-                t.t("crashReport.purpose"),
-                t.format("crashReport.contents", &[("size", &size)]),
-                t.t("crashReport.private"),
-            ]);
             (
                 "crashReport.title",
-                texts,
+                crash_texts(&self.crashes, t),
                 "crashReport.off",
                 "crashReport.on",
             )

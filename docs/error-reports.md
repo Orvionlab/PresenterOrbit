@@ -17,13 +17,13 @@ Each report is a file in `error-reports/<process>` in the application data folde
 
 ## Consent
 
-`generalSettings.errorReports` is `null` until the operator answers the question at startup. Reports are sent only when it is `true`. Both processes read `settings.json` before they send, so a change in Settings > General applies at once.
+`generalSettings.errorReports` is `null` until the operator answers the question at startup. Reports are sent only when it is `true`. A crash file that the operator agreed to send also leaves while the answer is still `null`. Both processes read `settings.json` before they send, so a change in Settings > General applies at once.
 
 ## Crash files (Windows)
 
 A crash in a graphics driver, NDI or other native code, and an interface that does not respond for ten seconds, leave a crash file (minidump) in `crash-reports` in the application data folder (`error_reports/crashes.rs`). A helper process (`--crash-monitor`) writes it, one for the interface and one for the output process. The helper ends with the process it guards. Only the first hang of a run is recorded, also when the interface recovers. At most five files wait.
 
-A crash file holds the stack memory of every thread, which can contain slide text, file names, the Windows user name and sign-in details. It is therefore never sent by itself: at the next start the app shows what the file holds and asks whether to send or delete it. The question does not appear while the app keeps running, for example when only the output process crashed. With error reports turned off no file is written, and the waiting files are deleted at the next start.
+A crash file holds the stack memory of every thread, which can contain slide text, file names, the Windows user name and sign-in details. It is therefore never sent by itself: at the next start the app shows what the file holds and asks whether to send or delete it. If the previous start failed, a system dialog asks this before the window opens (`updates/recovery.rs`), because the window may never open. The question does not appear while the app keeps running, for example when only the output process crashed. With error reports turned off no file is written, and the waiting files are deleted at the next start.
 
 After the operator agrees, the file goes through the same outbox as the other reports. Sentry reads the stack and drops the file, as long as **Store Minidumps As Attachments** stays off.
 

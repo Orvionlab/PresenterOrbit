@@ -6256,6 +6256,7 @@
   "crashReport.purpose": "Met het crashbestand kan Orvionlab de oorzaak zoeken en oplossen.",
   "crashReport.contents": "Dit wordt verstuurd ({size}): waar elk onderdeel van de app op dat moment mee bezig was, de geladen systeembestanden en drivers met hun mappen, en de versies van de app, Windows en de processor.",
   "crashReport.private": "Het bestand bevat ook kleine delen van het geheugen van de app. Daar kan diatekst in staan, of bestandsnamen, je Windows-gebruikersnaam of andere gegevens die in gebruik waren, zoals inloggegevens.",
+  "crashReport.question": "Bestand versturen? Bij Nee wordt het verwijderd.",
   "crashReport.off": "Bestand verwijderen",
   "crashReport.on": "Bestand versturen"
 }

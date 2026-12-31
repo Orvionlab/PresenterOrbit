@@ -12,6 +12,8 @@ const RETRY_INTERVAL: Duration = Duration::from_secs(10 * 60);
 /// A crash file of some megabytes must also pass a slow connection.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_WAITING: usize = 50;
+/// Ends the name of a report that the operator agreed to send, also without an answer about all reports.
+const AGREED: &str = "-agreed";
 
 pub struct Outbox {
     folder: PathBuf,
@@ -49,7 +51,7 @@ impl Outbox {
         Ok(Self { folder, wake })
     }
 
-    fn save(&self, envelope: &Envelope) -> std::io::Result<()> {
+    fn save(&self, envelope: &Envelope, agreed: bool) -> std::io::Result<()> {
         if waiting(&self.folder)?.len() >= MAX_WAITING {
             return Ok(());
         }
@@ -59,7 +61,8 @@ impl Outbox {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis();
-        let name = format!("{time:013}-{}", uuid::Uuid::new_v4().simple());
+        let agreed = if agreed { AGREED } else { "" };
+        let name = format!("{time:013}-{}{agreed}", uuid::Uuid::new_v4().simple());
         // The courier may look at the folder at any time and must not find half a report.
         let unfinished = self.folder.join(format!("{name}.tmp"));
         std::fs::write(&unfinished, bytes)?;
@@ -69,8 +72,8 @@ impl Outbox {
 
 impl Outbox {
     /// Writes the file on the calling thread, because that thread may be about to end the process.
-    pub fn submit(&self, envelope: &Envelope) -> std::io::Result<()> {
-        self.save(envelope)?;
+    pub fn submit(&self, envelope: &Envelope, agreed: bool) -> std::io::Result<()> {
+        self.save(envelope, agreed)?;
         let _ = self.wake.send(None);
         Ok(())
     }
@@ -78,7 +81,7 @@ impl Outbox {
 
 impl Transport for Outbox {
     fn send_envelope(&self, envelope: Envelope) {
-        if let Err(error) = self.submit(&envelope) {
+        if let Err(error) = self.submit(&envelope, false) {
             eprintln!("[error-reports] {error}");
         }
     }
@@ -121,7 +124,11 @@ impl Courier {
     /// Stops at the first report that does not arrive; the others would not arrive either.
     fn deliver(&self) -> Result<(), String> {
         for path in waiting(&self.folder).map_err(|error| error.to_string())? {
-            match super::answer(&self.settings) {
+            let agreed = path
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.ends_with(AGREED));
+            match super::answer(&self.settings).or(agreed.then_some(true)) {
                 Some(true) => {
                     let bytes = std::fs::read(&path).map_err(|error| error.to_string())?;
                     let response = self
@@ -137,7 +144,7 @@ impl Courier {
                 }
                 // Turned off: what still waits must not leave either.
                 Some(false) => {}
-                None => return Ok(()),
+                None => continue,
             }
             std::fs::remove_file(&path).map_err(|error| error.to_string())?;
         }

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sentry::protocol::{Attachment, AttachmentType, Event, Level};
-use sentry::Envelope;
+use sentry::{Envelope, Transport};
 
 use super::REPORTER;
 
@@ -92,11 +92,19 @@ pub fn send(crashes: &[Crash]) -> Result<(), String> {
         });
         reporter
             .outbox
-            .submit(&envelope)
+            .submit(&envelope, true)
             .map_err(|error| error.to_string())?;
         std::fs::remove_file(&crash.path).map_err(|error| error.to_string())?;
     }
     Ok(())
+}
+
+/// Gives the files a moment to leave, for an application that may crash again right away. What does not leave in
+/// time is tried again at the next start.
+pub fn deliver() {
+    if let Some(reporter) = REPORTER.get() {
+        reporter.outbox.flush(Duration::from_secs(10));
+    }
 }
 
 pub(super) fn delete_all(folder: &Path) -> Result<(), String> {

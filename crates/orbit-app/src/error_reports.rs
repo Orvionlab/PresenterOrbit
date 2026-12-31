@@ -8,7 +8,7 @@ pub mod crashes;
 mod notice;
 mod outbox;
 
-pub use notice::ErrorReportsNotice;
+pub use notice::{crash_texts, ErrorReportsNotice};
 
 use std::borrow::Cow;
 use std::collections::{HashSet, VecDeque};

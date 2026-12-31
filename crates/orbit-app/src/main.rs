@@ -354,7 +354,15 @@ fn main() {
     let (host, host_services) =
         shell::build_controller_host(sender.clone(), arguments.data_dir.clone());
     match host.path().app_data_dir() {
-        Ok(directory) => error_reports::install(directory, "app"),
+        Ok(directory) => {
+            error_reports::install(directory.clone(), "app");
+            if attempt
+                .as_ref()
+                .is_some_and(|attempt| attempt.previous_failed)
+            {
+                updates::recovery::ask_for_crash_files(&directory);
+            }
+        }
         Err(error) => eprintln!("[error-reports] {error}"),
     }
     if import {

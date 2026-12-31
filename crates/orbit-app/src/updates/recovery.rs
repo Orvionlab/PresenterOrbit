@@ -1,5 +1,6 @@
-//! An update for an application that does not start. A start that does not get far enough leaves a mark, and the
-//! next start then offers an update before it opens a window or touches the graphics driver, in system dialogs.
+//! Help for an application that does not start. A start that does not get far enough leaves a mark, and the next
+//! start then offers an update and asks for the crash file, in system dialogs, before it opens a window or touches
+//! the graphics driver.
 
 use std::fs::{File, TryLockError};
 use std::io::{Seek, Write};
@@ -11,6 +12,7 @@ use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
 use serde_json::Value;
 
 use super::{install, AppUpdater, Config};
+use crate::error_reports::{crash_texts, crashes};
 
 /// How long the application must run before its start counts as a success.
 pub const STARTED_AFTER: Duration = Duration::from_secs(10);
@@ -18,11 +20,14 @@ pub const STARTED_AFTER: Duration = Duration::from_secs(10);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The running start. The file is locked while the application runs, and holds a mark until the start succeeded.
-pub struct StartAttempt(File);
+pub struct StartAttempt {
+    file: File,
+    pub previous_failed: bool,
+}
 
 impl StartAttempt {
-    /// Marks a start, and tells whether the previous one failed. `None` while another instance runs.
-    fn begin(data_directory: &Path) -> std::io::Result<Option<(Self, bool)>> {
+    /// Marks a start. `None` while another instance runs.
+    fn begin(data_directory: &Path) -> std::io::Result<Option<Self>> {
         std::fs::create_dir_all(data_directory)?;
         let mut file = File::options()
             .create(true)
@@ -35,14 +40,17 @@ impl StartAttempt {
             Err(TryLockError::WouldBlock) => return Ok(None),
             Err(TryLockError::Error(error)) => return Err(error),
         }
-        let failed = file.metadata()?.len() > 0;
+        let previous_failed = file.metadata()?.len() > 0;
         file.rewind()?;
         file.write_all(b"starting")?;
-        Ok(Some((Self(file), failed)))
+        Ok(Some(Self {
+            file,
+            previous_failed,
+        }))
     }
 
     pub fn succeeded(&self) {
-        if let Err(error) = self.0.set_len(0) {
+        if let Err(error) = self.file.set_len(0) {
             eprintln!("[startup] {error}");
         }
     }
@@ -62,13 +70,36 @@ pub fn begin_start(data_directory: &Path) -> Start {
             None
         }
     };
-    if let Some((attempt, true)) = &attempt {
+    if let Some(attempt) = attempt.as_ref().filter(|attempt| attempt.previous_failed) {
         if offer(data_directory) {
             attempt.succeeded();
             return Start::Updating;
         }
     }
-    Start::Continue(attempt.map(|(attempt, _)| attempt))
+    Start::Continue(attempt)
+}
+
+/// Asks for the crash files here, because the window that normally asks may never open.
+pub fn ask_for_crash_files(data_directory: &Path) {
+    let crashes = match crashes::waiting() {
+        Ok(crashes) if crashes.is_empty() => return,
+        Ok(crashes) => crashes,
+        Err(error) => {
+            eprintln!("[error-reports] {error}");
+            return;
+        }
+    };
+    let t = Translator::for_setting(general_settings(data_directory)["appLanguage"].as_str());
+    let mut texts = crash_texts(&crashes, t);
+    texts.push(t.t("crashReport.question"));
+    let result = if confirmed(&t, texts.join("\n\n")) {
+        crashes::send(&crashes).map(|()| crashes::deliver())
+    } else {
+        crashes::delete(&crashes)
+    };
+    if let Err(error) = result {
+        dialog(&t, MessageLevel::Error, error).show();
+    }
 }
 
 fn general_settings(data_directory: &Path) -> Value {

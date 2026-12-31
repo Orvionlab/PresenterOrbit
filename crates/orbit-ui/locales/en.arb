@@ -13749,6 +13749,8 @@
   "@crashReport.contents": {"description": "What the crash file holds. {size} is a file size such as 1.2 MB."},
   "crashReport.private": "The file also holds small parts of the app's memory. These can contain slide text, file names, your Windows user name or other data in use, such as sign-in details.",
   "@crashReport.private": {"description": "Warning about private data in the crash file."},
+  "crashReport.question": "Send the file? If you choose No, it is deleted.",
+  "@crashReport.question": {"description": "Last line of the system dialog about a crash file after a failed start. Answered with yes or no."},
   "crashReport.off": "Delete file",
   "@crashReport.off": {"description": "Button that deletes the crash file without sending it."},
   "crashReport.on": "Send file",
