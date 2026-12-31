@@ -74,7 +74,7 @@ impl MacroMedia {
 /// The media of one slide, with the settings that slide owns.
 pub(super) struct SlideMedia {
     item: String,
-    slide: String,
+    pub(super) slide: String,
     pub(super) asset: Value,
 }
 

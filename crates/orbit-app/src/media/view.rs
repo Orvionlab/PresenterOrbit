@@ -68,6 +68,7 @@ mod preload;
 
 pub struct MediaBin {
     loop_dialog: Option<video_loop::LoopDialog>,
+    loop_memory: video_loop::LoopMemory,
     /// The media the delete question is about.
     delete_dialog: Option<menu::DeleteTargets>,
     pending_trash: Option<menu::DeleteTargets>,
@@ -386,6 +387,7 @@ impl MediaBin {
         });
         Self {
             loop_dialog: None,
+            loop_memory: Default::default(),
             delete_dialog: None,
             pending_trash: None,
             asset_preview_busy: false,
@@ -648,6 +650,9 @@ impl MediaBin {
         self.clear_macro_inspector();
         self.stop_video_inspection(cx);
         self.select_asset(id, cx);
+        // Text that could not be saved does not return with the inspector.
+        self.inputs.clear();
+        self.transport_rate_slider = None;
         self.menu_position = None;
         self.inspector_tab = 0;
         self.inspector_open = true;

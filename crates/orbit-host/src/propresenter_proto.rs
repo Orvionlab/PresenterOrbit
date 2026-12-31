@@ -6798,6 +6798,13 @@ fn decode_action_drawing(element: &[Field], details: &mut Map<String, Value>) {
     {
         details.insert("mediaRotation".into(), json!(rotation as f64));
     }
+    if nested_field(element, 6)
+        .and_then(|properties| nested_field(&properties, 4))
+        .and_then(|video| varint_field(&video, 7))
+        == Some(2)
+    {
+        details.insert("mediaHardwareDecoding".into(), json!("disabled"));
+    }
 }
 
 fn decode_video_transport(media: &[Field]) -> Option<Result<Value, String>> {

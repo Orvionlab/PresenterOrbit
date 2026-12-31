@@ -2,12 +2,13 @@ use super::MediaBin;
 use gpui::{div, prelude::*, Context, Entity, Focusable, Window};
 use orbit_ui::{
     controls::{
-        input_state, ActionButton, Dialog, Field, InputEvent, InputState, MenuEntry, MenuItem,
-        NumberInput, Select, SelectOption,
+        input_state, ActionButton, CheckboxField, Dialog, Field, InputEvent, InputState, MenuEntry,
+        MenuItem, NumberInput, Select, SelectOption,
     },
     ActiveTheme, Translator,
 };
 use serde_json::{json, Value};
+use std::collections::HashMap;
 
 pub(crate) const STOP: &str = "PLAYBACK_BEHAVIOR_STOP";
 pub(crate) const LOOP: &str = "PLAYBACK_BEHAVIOR_LOOP";
@@ -58,6 +59,8 @@ pub(crate) enum LoopNumber {
 }
 
 impl LoopNumber {
+    const ALL: [Self; 3] = [Self::PlayCount, Self::LoopTime, Self::SoftLoop];
+
     pub(crate) fn key(self) -> &'static str {
         match self {
             Self::PlayCount => "timesToLoop",
@@ -119,6 +122,14 @@ impl LoopNumber {
         Some(json!(seconds))
     }
 }
+
+/// The inspector's fields for a video that repeats a number of times or for some time.
+pub(super) const LOOP_COUNT: &str = "loopCount";
+pub(super) const LOOP_TIME: &str = "loopTime";
+const SOFT_LOOP_SECONDS: [f64; 7] = [0.125, 0.25, 0.5, 0.75, 1., 1.5, 2.];
+
+/// Loop settings that were last switched off, per owner and transport key.
+pub(super) type LoopMemory = HashMap<String, HashMap<&'static str, Value>>;
 
 pub(super) struct LoopDialog {
     ids: Vec<String>,
@@ -237,7 +248,11 @@ impl MediaBin {
     fn edit_video_loop(&mut self, ids: &[String], edit: LoopEdit, cx: &mut Context<Self>) {
         if let Some(target) = &mut self.macro_media {
             if ids.iter().any(|id| target.asset["id"] == *id) {
+                let before = target.asset.clone();
                 edit.apply(&mut target.asset);
+                if target.asset == before {
+                    return;
+                }
                 for key in ["backgroundPlayback", "mediaTransport"] {
                     if let Some(value) = target.asset.get(key) {
                         target.action["details"][key] = value.clone();
@@ -327,8 +342,73 @@ impl MediaBin {
         ]
     }
 
-    pub(super) fn video_loop_fields(&self, item: &Value, cx: &Context<Self>) -> gpui::Div {
+    /// Identifies the inspected settings: the library asset, or the slide or action that has its own.
+    fn loop_owner(&self) -> String {
+        if let Some(edit) = &self.macro_media {
+            let action = edit.action["id"].as_str().unwrap_or_default();
+            return match &edit.owner {
+                super::macro_inspector::ActionOwner::Macro(owner) => format!("{owner}:{action}"),
+                super::macro_inspector::ActionOwner::Slide { slide, .. } => {
+                    format!("{slide}:{action}")
+                }
+            };
+        }
+        self.slide_media
+            .as_ref()
+            .map_or_else(|| self.selected.clone(), |edit| edit.slide.clone())
+    }
+
+    /// Changes the inspected video. What the change switches off returns when it is switched on again.
+    fn switch_video_loop(
+        &mut self,
+        edit: impl FnOnce(&dyn Fn(LoopNumber) -> LoopEdit) -> LoopEdit,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(item) = self.inspector_asset() else {
+            return;
+        };
+        let current = item["mediaTransport"]["loopOptions"].clone();
+        let owner = self.loop_owner();
+        let remembered = self.loop_memory.entry(owner).or_default();
+        for field in LoopNumber::ALL {
+            let value = &current[field.transport_key()];
+            if !value.is_null() {
+                remembered.insert(field.transport_key(), value.clone());
+            }
+        }
+        let edit = edit(&|field| {
+            LoopEdit::Number(
+                field,
+                remembered
+                    .get(field.transport_key())
+                    .cloned()
+                    .unwrap_or_else(|| field.initial()),
+            )
+        });
+        self.inputs.remove(LOOP_COUNT);
+        self.inputs.remove(LOOP_TIME);
+        let ids = [self.selected.clone()];
+        self.edit_video_loop(&ids, edit, cx);
+    }
+
+    pub(super) fn set_loop_number(
+        &mut self,
+        field: LoopNumber,
+        value: Value,
+        cx: &mut Context<Self>,
+    ) {
+        let ids = [self.selected.clone()];
+        self.edit_video_loop(&ids, LoopEdit::Number(field, value), cx);
+    }
+
+    pub(super) fn video_loop_fields(
+        &mut self,
+        item: &Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let t = *cx.global::<Translator>();
+        let m = cx.theme().metrics;
         let settings = &item["mediaTransport"]["loopOptions"];
         let mode = bin_playback(item);
         let mut playback = PLAYBACK
@@ -339,81 +419,136 @@ impl MediaBin {
                 .into_iter()
                 .filter_map(|field| Some(SelectOption::new(field.playback()?, t.t(field.title())))),
         );
-        let ids = vec![item["id"].as_str().unwrap_or_default().to_owned()];
-        let style_ids = ids.clone();
+        let label_width = m.space_lg * 7.;
         let owner = cx.weak_entity();
-        let style_owner = owner.clone();
-        let field = |label, select| {
-            Field::new(t.t(label), select)
-                .inline()
-                .label_width(cx.theme().metrics.space_lg * 7.)
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap(cx.theme().metrics.space_xs)
-            .child(field(
-                "media.playbackBehavior",
+        let mut fields = div().flex().flex_col().gap(m.space_xs).child(
+            Field::new(
+                t.t("media.playbackBehavior"),
                 Select::new("media-video-playback", playback, mode)
                     .compact()
                     .disabled(self.edits_blocked())
-                    .on_change(move |mode, window, cx| {
+                    .on_change(move |mode, _, cx| {
                         let _ = owner.update(cx, |this, cx| {
-                            if let Some(field) = [LoopNumber::PlayCount, LoopNumber::LoopTime]
-                                .into_iter()
-                                .find(|field| field.playback() == Some(mode))
-                            {
-                                this.open_video_loop(ids.clone(), field, window, cx);
-                            } else {
-                                this.edit_video_loop(&ids, LoopEdit::Playback(mode == LOOP), cx);
-                            }
-                        });
-                    }),
-            ))
-            .child(field(
-                "media.loopBehavior",
-                Select::new(
-                    "media-video-loop-style",
-                    vec![
-                        SelectOption::new("standard", t.t("media.loop.standard")),
-                        SelectOption::new("soft", t.t("media.loop.soft")),
-                    ],
-                    if settings["crossfadeSeconds"].is_null() {
-                        "standard"
-                    } else {
-                        "soft"
-                    },
-                )
-                .compact()
-                .disabled(self.edits_blocked() || mode == STOP)
-                .on_change(move |mode, window, cx| {
-                    let _ = style_owner.update(cx, |this, cx| {
-                        if mode == "soft" {
-                            this.open_video_loop(
-                                style_ids.clone(),
-                                LoopNumber::SoftLoop,
-                                window,
+                            this.switch_video_loop(
+                                |restore| {
+                                    [LoopNumber::PlayCount, LoopNumber::LoopTime]
+                                        .into_iter()
+                                        .find(|field| field.playback() == Some(mode))
+                                        .map_or(LoopEdit::Playback(mode == LOOP), restore)
+                                },
                                 cx,
                             );
-                        } else {
-                            this.edit_video_loop(&style_ids, LoopEdit::Standard, cx);
-                        }
-                    });
-                }),
-            ))
-            .child(
-                self.choice_with_disabled(
-                    "mediaTransport.retrigger",
-                    "media.transport.retrigger",
-                    item["mediaTransport"]["retrigger"]
-                        .as_str()
-                        .unwrap_or("restart"),
-                    &RETRIGGER,
-                    false,
-                    cx,
-                ),
+                        });
+                    }),
             )
-            .child(
+            .inline()
+            .label_width(label_width),
+        );
+        if let Some(count) = settings["count"].as_f64().filter(|_| mode != STOP) {
+            let label = t.t(LoopNumber::PlayCount.label());
+            let owner = cx.weak_entity();
+            let input = self
+                .numeric_input(LOOP_COUNT, count, (1., f64::from(u32::MAX)), window, cx)
+                .step(1.)
+                .stepper()
+                .label(label.clone())
+                .on_step(move |value, _, cx| {
+                    let _ = owner.update(cx, |this, cx| {
+                        this.set_loop_number(LoopNumber::PlayCount, json!(value as u64), cx)
+                    });
+                });
+            fields = fields.child(Field::new(label, input).inline().label_width(label_width));
+        }
+        if let Some(seconds) = settings["seconds"].as_f64().filter(|_| mode != STOP) {
+            fields = fields.child(self.property_time(
+                (LOOP_TIME, "media.loop.time"),
+                seconds,
+                window,
+                cx,
+            ));
+        }
+        if mode != STOP {
+            let crossfade = settings["crossfadeSeconds"].as_f64();
+            let owner = cx.weak_entity();
+            fields = fields.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(m.space_sm)
+                    .pl(label_width + m.space_sm)
+                    .child(
+                        CheckboxField::new(
+                            "media-soft-loop",
+                            t.t("media.loop.softToggle"),
+                            crossfade.is_some(),
+                        )
+                        .compact()
+                        .disabled(self.edits_blocked())
+                        .on_change(move |soft, _, cx| {
+                            let _ = owner.update(cx, |this, cx| {
+                                this.switch_video_loop(
+                                    |restore| {
+                                        if soft {
+                                            restore(LoopNumber::SoftLoop)
+                                        } else {
+                                            LoopEdit::Standard
+                                        }
+                                    },
+                                    cx,
+                                );
+                            });
+                        }),
+                    )
+                    .children(crossfade.map(|seconds| {
+                        let mut durations = SOFT_LOOP_SECONDS.to_vec();
+                        if !durations.contains(&seconds) {
+                            durations.push(seconds);
+                            durations.sort_by(f64::total_cmp);
+                        }
+                        let owner = cx.weak_entity();
+                        div().flex_1().min_w_0().child(
+                            Select::new(
+                                "media-soft-loop-duration",
+                                durations
+                                    .into_iter()
+                                    .map(|seconds| {
+                                        SelectOption::new(
+                                            seconds.to_string(),
+                                            format!("{seconds} s"),
+                                        )
+                                    })
+                                    .collect(),
+                                seconds.to_string(),
+                            )
+                            .compact()
+                            .disabled(self.edits_blocked())
+                            .on_change(move |seconds, _, cx| {
+                                let Some(seconds) = LoopNumber::SoftLoop.parse(&seconds) else {
+                                    return;
+                                };
+                                let _ = owner.update(cx, |this, cx| {
+                                    this.set_loop_number(LoopNumber::SoftLoop, seconds, cx)
+                                });
+                            }),
+                        )
+                    })),
+            );
+        }
+        fields = fields.child(
+            self.choice_with_disabled(
+                "mediaTransport.retrigger",
+                "media.transport.retrigger",
+                item["mediaTransport"]["retrigger"]
+                    .as_str()
+                    .unwrap_or("restart"),
+                &RETRIGGER,
+                false,
+                cx,
+            ),
+        );
+        // A video that repeats without end never reaches its end behavior.
+        if mode != LOOP {
+            fields = fields.child(
                 self.choice_with_disabled(
                     "backgroundEndBehavior",
                     "media.endBehavior",
@@ -421,10 +556,12 @@ impl MediaBin {
                         .as_str()
                         .unwrap_or(BIN_END[0].0),
                     &BIN_END,
-                    mode == LOOP,
+                    false,
                     cx,
                 ),
-            )
+            );
+        }
+        fields
     }
 
     pub(super) fn render_video_loop_dialog(&self, cx: &Context<Self>) -> Option<Dialog> {

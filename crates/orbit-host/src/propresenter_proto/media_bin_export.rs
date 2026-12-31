@@ -982,6 +982,9 @@ fn encode_type_properties(media: &Value, kind: &str) -> Result<(u32, Vec<u8>), S
                 put_varint(4, end_behavior_enum(end_behavior)?, &mut video);
             }
             encode_soft_loop(&media["mediaTransport"]["loopOptions"], &mut video);
+            if media["mediaHardwareDecoding"] == "disabled" {
+                put_varint(7, 2, &mut video);
+            }
             put_message(4, video, &mut properties);
             Ok((field, properties))
         }

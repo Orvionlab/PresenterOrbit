@@ -1,8 +1,11 @@
+use super::video_loop::{LoopNumber, LOOP_COUNT, LOOP_TIME};
 use super::*;
 use orbit_ui::controls::{
     range_state, CheckboxField, Field, InputEvent, NumberInput, RangeInput, SliderEvent,
 };
 use std::collections::{HashMap, VecDeque};
+
+const PLAY_RATE: &str = "playRate";
 
 pub(super) type Inputs = HashMap<String, (Entity<InputState>, Subscription)>;
 
@@ -256,25 +259,6 @@ impl MediaBin {
             self.mutate("saveMediaSettings", vec![json!(media)], cx);
         }
     }
-    pub(super) fn numeric(
-        &mut self,
-        key: &str,
-        label: &str,
-        value: f64,
-        (min, max): (f64, f64),
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let label = cx.global::<Translator>().t(label);
-        Field::new(
-            label.clone(),
-            self.numeric_input(key, value, (min, max), window, cx)
-                .label(label),
-        )
-        .inline()
-        .label_width(cx.theme().metrics.space_lg * 7.)
-        .into_any_element()
-    }
 
     pub(super) fn numeric_input(
         &mut self,
@@ -294,18 +278,28 @@ impl MediaBin {
             let subscription = cx.subscribe_in(
                 &input,
                 window,
-                move |this, input, event: &InputEvent, _, cx| {
+                move |this, input, event: &InputEvent, window, cx| {
                     if this.selected != owner
                         || !matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. })
                     {
                         return;
                     }
-                    let value = input.read(cx).value().to_string();
-                    let parsed = value
-                        .parse::<f64>()
-                        .ok()
-                        .filter(|value| value.is_finite() && *value >= min && *value <= max);
-                    if let Some(value) = parsed {
+                    let text = input.read(cx).value();
+                    if let Some(value) = numeric_value(&field, &text, (min, max)) {
+                        if text.trim().is_empty() {
+                            input.update(cx, |input, cx| {
+                                input.set_value(value.to_string(), window, cx)
+                            });
+                        }
+                        // These also change through a stepper or slider, which `last_value` does not see.
+                        if field == LOOP_COUNT {
+                            this.set_loop_number(LoopNumber::PlayCount, json!(value as u64), cx);
+                            return;
+                        }
+                        if field == PLAY_RATE {
+                            this.type_play_rate(value, window, cx);
+                            return;
+                        }
                         if !field.starts_with("route:") && last_value.replace(value) == value {
                             return;
                         }
@@ -328,7 +322,9 @@ impl MediaBin {
                 .insert(key.to_string(), (input.clone(), subscription));
             input
         };
+        let invalid = numeric_value(key, &input.read(cx).value(), (min, max)).is_none();
         NumberInput::new(SharedString::from(key.to_string()), &input)
+            .invalid(invalid)
             .step(0.1)
             .range(min, max)
             .disabled(self.edits_blocked())
@@ -385,7 +381,7 @@ impl MediaBin {
         .label_width(cx.theme().metrics.space_lg * 7.)
         .into_any_element()
     }
-    fn property_time(
+    pub(super) fn property_time(
         &mut self,
         (key, label): (&'static str, &'static str),
         seconds: f64,
@@ -411,60 +407,35 @@ impl MediaBin {
                         return;
                     };
                     let duration = this.preview_duration();
-                    let range = duration.map(|duration| {
-                        super::preview_timeline::TrimRange::from_asset(&item, duration)
-                    });
-                    let current = match key {
-                        "preview-in-point" => range.map(|range| range.start),
-                        "preview-out-point" => range.map(|range| range.end),
-                        "delaySeconds" => Some(item["delaySeconds"].as_f64().unwrap_or(0.)),
-                        _ => Some(
-                            item["mediaTransport"]["delaySeconds"]
-                                .as_f64()
-                                .unwrap_or(0.),
-                        ),
-                    };
-                    let Some(current) = current else { return };
                     let text = input.read(cx).value().trim().to_owned();
-                    if text == property_clock(current) {
-                        return;
-                    }
-                    let requested = if text.is_empty() && key == "preview-out-point" {
-                        duration
-                    } else if text.is_empty()
-                        && matches!(key, "delaySeconds" | "mediaTransport.delaySeconds")
-                    {
-                        Some(0.)
-                    } else {
-                        parse_property_time(&text)
-                    };
-                    let valid = requested.is_some_and(|seconds| match (key, range) {
-                        ("preview-in-point", Some(range)) => seconds < range.end,
-                        ("preview-out-point", Some(range)) => {
-                            seconds > range.start
-                                && duration.is_some_and(|duration| seconds <= duration)
-                        }
-                        ("delaySeconds" | "mediaTransport.delaySeconds", _) => true,
-                        _ => false,
-                    });
-                    if !valid {
-                        input.update(cx, |state, cx| {
-                            state.set_value(property_clock(current), window, cx)
-                        });
+                    let Some(seconds) = requested_time(key, &text, &item, duration) else {
                         this_status(
                             this,
                             cx,
                             cx.global::<Translator>().t("media.transport.invalid"),
                         );
                         return;
+                    };
+                    if current_time(key, &item, duration)
+                        .is_some_and(|current| text == property_clock(current))
+                    {
+                        return;
                     }
-                    let Some(seconds) = requested else { return };
-                    if matches!(key, "delaySeconds" | "mediaTransport.delaySeconds") {
-                        this.patch_asset(key, json!(seconds), cx);
-                        input.update(cx, |state, cx| {
-                            state.set_value(property_clock(seconds), window, cx)
-                        });
-                    } else if let Some((duration, mut range)) = duration.zip(range) {
+                    input.update(cx, |state, cx| {
+                        state.set_value(property_clock(seconds), window, cx)
+                    });
+                    if matches!(
+                        key,
+                        "delaySeconds" | "mediaTransport.delaySeconds" | LOOP_TIME
+                    ) {
+                        if key == LOOP_TIME {
+                            this.set_loop_number(LoopNumber::LoopTime, json!(seconds), cx);
+                        } else {
+                            this.patch_asset(key, json!(seconds), cx);
+                        }
+                    } else if let Some(duration) = duration {
+                        let mut range =
+                            super::preview_timeline::TrimRange::from_asset(&item, duration);
                         if key == "preview-in-point" {
                             range.start = seconds;
                         } else {
@@ -478,37 +449,123 @@ impl MediaBin {
                 .insert(key.into(), (input.clone(), subscription));
             input
         };
-        let label = cx.global::<Translator>().t(label);
+        let invalid = self.inspected_item(cx).is_some_and(|item| {
+            let text = input.read(cx).value();
+            requested_time(key, text.trim(), &item, self.preview_duration()).is_none()
+        });
+        let t = *cx.global::<Translator>();
+        let label = t.t(label);
+        let mark = match key {
+            "preview-in-point" => Some(("preview-mark-in", "media.transport.markIn")),
+            "preview-out-point" => Some(("preview-mark-out", "media.transport.markOut")),
+            _ => None,
+        };
         Field::new(
             label.clone(),
-            div().debug_selector(move || key.into()).child(
-                TextInput::new(key, &input)
-                    .compact()
-                    .label(label)
-                    .disabled(self.edits_blocked()),
-            ),
+            div()
+                .debug_selector(move || key.into())
+                .flex()
+                .items_center()
+                .gap(cx.theme().metrics.space_xs)
+                .child(
+                    crate::settings::rows::blur_on_outside(
+                        div()
+                            .id(SharedString::from(format!("{key}-field")))
+                            .flex_1()
+                            .min_w_0(),
+                        &input,
+                    )
+                    .child(
+                        TextInput::new(key, &input)
+                            .compact()
+                            .label(label)
+                            .disabled(self.edits_blocked())
+                            .invalid(invalid)
+                            .when(key == LOOP_TIME, TextInput::select_on_focus),
+                    ),
+                )
+                .children(mark.map(|(id, label)| {
+                    IconButton::new(id, "media-marker-tag", t.t(label))
+                        .disabled(self.edits_blocked())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.mark_preview_trim(key == "preview-in-point", cx)
+                        }))
+                })),
         )
         .inline()
         .label_width(cx.theme().metrics.space_lg * 7.)
     }
 
-    fn playback_rate(&mut self, rate: f64, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Moves the in or out point to where the preview is now.
+    fn mark_preview_trim(&mut self, start: bool, cx: &mut Context<Self>) {
+        let Some((duration, mut range)) = self.preview_duration().zip(self.preview_range()) else {
+            return;
+        };
+        let edge = if start {
+            &mut range.start
+        } else {
+            &mut range.end
+        };
+        *edge = self.preview_position;
+        if range.start < range.end {
+            self.commit_preview_trim(range, duration, cx);
+        } else {
+            let message = cx.global::<Translator>().t("media.transport.invalid");
+            this_status(self, cx, message);
+        }
+    }
+
+    fn type_play_rate(&mut self, percent: f64, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self
+            .inspector_asset()
+            .map(|item| rate_percent(item["mediaTransport"]["rate"].as_f64().unwrap_or(1.)));
+        if current == Some(percent) {
+            return;
+        }
+        if let Some((slider, _)) = &self.transport_rate_slider {
+            slider.update(cx, |slider, cx| {
+                slider.set_value(percent as f32, window, cx)
+            });
+        }
+        self.patch_asset("mediaTransport.rate", json!(percent / 100.), cx);
+    }
+
+    fn playback_rate(
+        &mut self,
+        rate: f64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let disabled = self.edits_blocked();
         let (slider, _) = self.transport_rate_slider.get_or_insert_with(|| {
             let slider = range_state(10., 400., 1., (rate * 100.) as f32, cx);
-            let subscription =
-                cx.subscribe(&slider, |this, _, event: &SliderEvent, cx| match event {
-                    SliderEvent::Change(_) => cx.notify(),
+            let subscription = cx.subscribe_in(
+                &slider,
+                window,
+                |this, _, event: &SliderEvent, window, cx| match event {
+                    SliderEvent::Change(value) => {
+                        if let Some((input, _)) = this.inputs.get(PLAY_RATE) {
+                            input.clone().update(cx, |input, cx| {
+                                input.set_value(format!("{:.0}", value.end()), window, cx)
+                            });
+                        }
+                        cx.notify();
+                    }
                     SliderEvent::Release(value) => this.patch_asset(
                         "mediaTransport.rate",
                         json!(f64::from(value.end()) / 100.),
                         cx,
                     ),
-                });
+                },
+            );
             (slider, subscription)
         });
-        let percent = slider.read(cx).value().end();
+        let slider = slider.clone();
         let label = cx.global::<Translator>().t("media.transport.playRate");
+        let input = self
+            .numeric_input(PLAY_RATE, rate_percent(rate), (10., 400.), window, cx)
+            .label(label.clone())
+            .suffix("%");
         let m = cx.theme().metrics;
         Field::new(
             label.clone(),
@@ -520,14 +577,9 @@ impl MediaBin {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(RangeInput::new(slider).label(label).disabled(disabled)),
+                        .child(RangeInput::new(&slider).label(label).disabled(disabled)),
                 )
-                .child(
-                    div()
-                        .min_w(m.space_lg * 3.)
-                        .text_right()
-                        .child(format!("{percent:.0}%")),
-                ),
+                .child(div().flex_none().w(m.space_lg * 4.5).child(input)),
         )
         .inline()
         .label_width(m.space_lg * 7.)
@@ -561,7 +613,7 @@ impl MediaBin {
             let subscription = cx.subscribe_in(
                 &input,
                 window,
-                move |this, input, event: &InputEvent, window, cx| {
+                move |this, input, event: &InputEvent, _, cx| {
                     if this.selected != owner
                         || !matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. })
                     {
@@ -576,9 +628,8 @@ impl MediaBin {
                         text(&item, "title").to_owned()
                     };
                     let name = input.read(cx).value().trim().to_owned();
-                    if name.is_empty() && !this.inspector_video_input {
-                        input.update(cx, |state, cx| state.set_value(current, window, cx));
-                    } else if name != current {
+                    let missing = name.is_empty() && !this.inspector_video_input;
+                    if !missing && name != current {
                         this.patch_asset("title", json!(name), cx);
                     }
                 },
@@ -592,6 +643,7 @@ impl MediaBin {
         if self.inspector_rename {
             input.update(cx, |field, cx| field.select_all(window, cx));
         }
+        let invalid = !self.inspector_video_input && input.read(cx).value().trim().is_empty();
         Field::new(
             action_name.clone(),
             crate::settings::rows::blur_on_outside(
@@ -603,6 +655,7 @@ impl MediaBin {
             .child(
                 TextInput::new("inspector-action-name", &input)
                     .label(action_name)
+                    .invalid(invalid)
                     .compact(),
             ),
         )
@@ -1035,13 +1088,21 @@ impl MediaBin {
                     continue;
                 }
                 let weak = cx.weak_entity();
+                // The row keeps the checkbox as wide as its label, so only those two take clicks.
                 body = body.child(
-                    CheckboxField::new(key, t.t(label), item[key] == true)
-                        .disabled(self.edits_blocked())
-                        .on_change(move |checked, _, cx| {
-                            let _ = weak
-                                .update(cx, |this, cx| this.patch_asset(key, json!(checked), cx));
-                        }),
+                    div()
+                        .flex()
+                        .pl(metrics.space_lg * 7. + metrics.space_sm)
+                        .child(
+                            CheckboxField::new(key, t.t(label), item[key] == true)
+                                .compact()
+                                .disabled(self.edits_blocked())
+                                .on_change(move |checked, _, cx| {
+                                    let _ = weak.update(cx, |this, cx| {
+                                        this.patch_asset(key, json!(checked), cx)
+                                    });
+                                }),
+                        ),
                 );
             }
         }
@@ -1072,20 +1133,39 @@ impl MediaBin {
         }
         if tab == 1 && visual {
             if item["mediaCrop"] == true {
-                for (key, label) in [
-                    ("mediaCropTop", "media.crop.top"),
-                    ("mediaCropRight", "media.crop.right"),
-                    ("mediaCropBottom", "media.crop.bottom"),
-                    ("mediaCropLeft", "media.crop.left"),
-                ] {
-                    body = body.child(self.numeric(
-                        key,
-                        label,
-                        item[key].as_f64().unwrap_or(0.),
-                        (0., f64::MAX),
-                        window,
-                        cx,
-                    ));
+                let rows: [&[(&str, &str)]; 3] = [
+                    &[("mediaCropTop", "media.crop.top")],
+                    &[
+                        ("mediaCropLeft", "media.crop.left"),
+                        ("mediaCropRight", "media.crop.right"),
+                    ],
+                    &[("mediaCropBottom", "media.crop.bottom")],
+                ];
+                for sides in rows {
+                    let mut row = div().flex().justify_center().gap(metrics.space_md);
+                    for (key, label) in sides {
+                        let label = t.t(label);
+                        let input = self
+                            .numeric_input(
+                                key,
+                                item[*key].as_f64().unwrap_or(0.),
+                                (0., f64::MAX),
+                                window,
+                                cx,
+                            )
+                            .label(label.clone())
+                            .suffix("px")
+                            .align_right();
+                        row = row.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(metrics.space_xs)
+                                .child(label)
+                                .child(div().w(metrics.space_lg * 5.).child(input)),
+                        );
+                    }
+                    body = body.child(row);
                 }
             }
             let rotation = item["mediaRotation"].as_f64().unwrap_or(0.).to_string();
@@ -1133,7 +1213,7 @@ impl MediaBin {
                         .bg(theme.colors.border_strong)
                         .my(metrics.space_xs),
                 )
-                .child(self.video_loop_fields(&item, cx));
+                .child(self.video_loop_fields(&item, window, cx));
         }
         if tab == 1 && playable {
             if let Some(duration) = self.preview_duration() {
@@ -1172,9 +1252,8 @@ impl MediaBin {
                     window,
                     cx,
                 ))
-                .child(self.playback_rate(rate, cx));
-            if !is_macro && !is_slide {
-                body = body.child(
+                .child(self.playback_rate(rate, window, cx))
+                .child(
                     self.choice(
                         "mediaHardwareDecoding",
                         "media.transport.hardwareDecoding",
@@ -1187,7 +1266,6 @@ impl MediaBin {
                         cx,
                     ),
                 );
-            }
         }
         if tab == 3 && (item["type"] == "audio" || item["type"] == "video") {
             body = body.child(self.markers(&item, window, cx));
@@ -1367,6 +1445,70 @@ pub(super) fn inspector_tab_offered(item: &Value, tab: usize) -> bool {
         3 | 4 => matches!(item["type"].as_str(), Some("audio" | "video")),
         _ => tab < 2,
     }
+}
+
+/// The number a field would save. An empty field means 0 where that is allowed.
+fn numeric_value(key: &str, text: &str, (min, max): (f64, f64)) -> Option<f64> {
+    let text = text.trim();
+    let value = if text.is_empty() {
+        0.
+    } else {
+        text.parse::<f64>().ok()?
+    };
+    (value.is_finite()
+        && value >= min
+        && value <= max
+        && (key != LOOP_COUNT || value.fract() == 0.))
+        .then_some(value)
+}
+
+fn current_time(key: &str, item: &Value, duration: Option<f64>) -> Option<f64> {
+    let range =
+        || duration.map(|duration| super::preview_timeline::TrimRange::from_asset(item, duration));
+    match key {
+        "preview-in-point" => range().map(|range| range.start),
+        "preview-out-point" => range().map(|range| range.end),
+        LOOP_TIME => item["mediaTransport"]["loopOptions"]["seconds"].as_f64(),
+        "delaySeconds" => Some(item["delaySeconds"].as_f64().unwrap_or(0.)),
+        _ => Some(
+            item["mediaTransport"]["delaySeconds"]
+                .as_f64()
+                .unwrap_or(0.),
+        ),
+    }
+}
+
+/// The time a field would save. Empty trim points mean the start and end of the file, an empty delay none.
+fn requested_time(key: &str, text: &str, item: &Value, duration: Option<f64>) -> Option<f64> {
+    // The shown time is rounded, so it may lie just outside the range that a typed time must keep to.
+    if let Some(current) = current_time(key, item, duration) {
+        if text == property_clock(current) {
+            return Some(current);
+        }
+    }
+    let seconds = match key {
+        "preview-out-point" if text.is_empty() => duration?,
+        LOOP_TIME => parse_property_time(text)?,
+        _ if text.is_empty() => 0.,
+        _ => parse_property_time(text)?,
+    };
+    let valid = match key {
+        "preview-in-point" => {
+            seconds < super::preview_timeline::TrimRange::from_asset(item, duration?).end
+        }
+        "preview-out-point" => {
+            let duration = duration?;
+            seconds > super::preview_timeline::TrimRange::from_asset(item, duration).start
+                && seconds <= duration
+        }
+        LOOP_TIME => seconds > 0.,
+        _ => true,
+    };
+    valid.then_some(seconds)
+}
+
+fn rate_percent(rate: f64) -> f64 {
+    (rate * 10_000.).round() / 100.
 }
 
 fn property_clock(seconds: f64) -> String {

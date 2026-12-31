@@ -2080,8 +2080,11 @@ pub fn image_appearance(asset: &Value) -> Value {
     appearance
 }
 
+const HARDWARE_DECODING: &str = "mediaHardwareDecoding";
+
 /// The media settings a slide owns, next to its own behavior and scale.
-pub(crate) const SLIDE_MEDIA_FIELDS: [&str; 21] = [
+pub(crate) const SLIDE_MEDIA_FIELDS: [&str; 22] = [
+    HARDWARE_DECODING,
     "backgroundEndBehavior",
     "backgroundPlayback",
     "backgroundTransition",
@@ -2106,7 +2109,8 @@ pub(crate) const SLIDE_MEDIA_FIELDS: [&str; 21] = [
 ];
 
 /// The media settings a media action can own, next to its behavior, scale, playback and effects.
-pub const ACTION_MEDIA_FIELDS: [&str; 10] = [
+pub const ACTION_MEDIA_FIELDS: [&str; 11] = [
+    HARDWARE_DECODING,
     "audioRouting",
     "mediaAlignment",
     "mediaFlipX",
@@ -2220,7 +2224,10 @@ pub fn slide_media_asset<'a>(slide: &Value, asset: &'a Value) -> Cow<'a, Value> 
     let mut asset = Cow::Borrowed(asset);
     if let Some(settings) = slide["mediaBackgroundSettings"].as_object() {
         if let Some(fields) = asset.to_mut().as_object_mut() {
-            fields.retain(|key, _| !SLIDE_MEDIA_FIELDS.contains(&key.as_str()));
+            // Slides that never chose a decoding mode keep following the library.
+            fields.retain(|key, _| {
+                key == HARDWARE_DECODING || !SLIDE_MEDIA_FIELDS.contains(&key.as_str())
+            });
             fields.extend(settings.clone());
         }
     }
@@ -2421,6 +2428,7 @@ fn build_background_output(input: &OutputSceneStateInput, media_visible: bool) -
     let mut audio_routing = None;
     let mut media_type = String::new();
     let mut motion_design = None;
+    let mut hardware_decoding = None;
     let mut media_path = String::new();
     let mut media_url = String::new();
     let mut behavior = "foreground".to_string();
@@ -2466,6 +2474,7 @@ fn build_background_output(input: &OutputSceneStateInput, media_visible: bool) -
             "foreground".to_string()
         };
         media_type = string_field(media, "type").unwrap_or_default();
+        hardware_decoding = crate::motion_background::media_decoding_mode(media).map(str::to_owned);
         if media["motionBackgroundLive"] == true {
             motion_design = media.get("motionBackground").cloned();
             if let Some(design) = motion_design.as_mut() {
@@ -2577,11 +2586,7 @@ fn build_background_output(input: &OutputSceneStateInput, media_visible: bool) -
         css,
         media_type,
         motion_design,
-        hardware_decoding: background_id
-            .as_deref()
-            .and_then(|id| input.media.iter().find(|media| media["id"] == id))
-            .and_then(crate::motion_background::media_decoding_mode)
-            .map(str::to_owned),
+        hardware_decoding,
         media_path,
         media_url,
         selection_id,
