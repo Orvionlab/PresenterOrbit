@@ -743,10 +743,7 @@ impl SettingsView {
                 return;
             };
             #[cfg(test)]
-            self.runtime
-                .sent
-                .borrow_mut()
-                .push(("cleanUnusedMedia", json!([path, review])));
+            self.runtime.sent.update(|sent| sent + 1);
             let (host, scope) = (self.runtime.host.clone(), path.clone());
             let answer = self.runtime.lanes.workspace(&path, move |_| {
                 host.invoke("cleanUnusedMedia", vec![json!(scope), review])

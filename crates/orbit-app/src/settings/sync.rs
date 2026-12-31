@@ -436,10 +436,7 @@ impl SettingsView {
         };
         cx.notify();
         #[cfg(test)]
-        self.runtime
-            .sent
-            .borrow_mut()
-            .push(("applyWorkspaceSync", json!([workspace, request, token])));
+        self.runtime.sent.update(|sent| sent + 1);
         let (host, runtime) = (self.runtime.host.clone(), self.runtime.clone());
         let (path, sent) = (workspace.clone(), request.clone());
         let apply =

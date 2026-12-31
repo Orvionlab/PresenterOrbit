@@ -258,10 +258,7 @@ impl SettingsView {
             return;
         }
         #[cfg(test)]
-        self.runtime
-            .sent
-            .borrow_mut()
-            .push((method, payload.clone()));
+        self.runtime.sent.update(|sent| sent + 1);
         self.capture.busy = true;
         self.capture.error = None;
         let (host, scope) = (self.runtime.host.clone(), path.clone());

@@ -120,10 +120,7 @@ pub fn apply(runtime: &Runtime, settings: Value, cx: &mut App) {
 /// `saveSettings` with the given global sections.
 pub fn save(runtime: &Runtime, cx: &mut App, payload: Value) -> Task<Result<Value, String>> {
     #[cfg(test)]
-    runtime
-        .sent
-        .borrow_mut()
-        .push(("saveSettings", payload.clone()));
+    runtime.sent.update(|sent| sent + 1);
     save_patch(runtime, cx, payload, "saveSettings")
 }
 
@@ -163,10 +160,7 @@ fn save_patch(
 /// process call is needed here.
 pub fn apply_audio(runtime: &Runtime, cx: &mut App, audio: Value) -> Task<Result<Value, String>> {
     #[cfg(test)]
-    runtime
-        .sent
-        .borrow_mut()
-        .push(("applyAudioSettings", audio.clone()));
+    runtime.sent.update(|sent| sent + 1);
     save_patch(
         runtime,
         cx,
@@ -186,7 +180,7 @@ pub fn mutate(
     mutation: Value,
 ) -> Task<Result<Value, String>> {
     #[cfg(test)]
-    runtime.sent.borrow_mut().push((method, mutation.clone()));
+    runtime.sent.update(|sent| sent + 1);
     let path = runtime.content.read(cx).workspace_path.clone();
     let (host, revisions) = (runtime.host.clone(), runtime.lanes.revisions().clone());
     let answer = if path.is_empty() {

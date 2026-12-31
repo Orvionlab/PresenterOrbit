@@ -37,10 +37,7 @@ impl SettingsView {
         then: impl FnOnce(&mut Self, Result<Value, String>, &mut Context<Self>) + 'static,
     ) {
         #[cfg(test)]
-        self.runtime
-            .sent
-            .borrow_mut()
-            .push((method, Value::Array(args.clone())));
+        self.runtime.sent.update(|sent| sent + 1);
         let host = self.runtime.host.clone();
         cx.spawn(async move |view, cx| {
             let result = cx

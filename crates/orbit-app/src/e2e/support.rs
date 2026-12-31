@@ -192,7 +192,7 @@ impl Scenario {
                         let runtime = &self.main.view.read(cx).runtime;
                         let output = runtime.output.read(cx);
                         json!({"outputError":output.error,"deviceError":output.device_error,"revision":output.committed_revision,
-                            "contentGeneration":runtime.content.read(cx).items_generation,"requests":runtime.sent.borrow().len()})
+                            "contentGeneration":runtime.content.read(cx).items_generation,"requests":runtime.sent.get()})
                     });
                     panic!(
                         "E2E executor did not become idle before the wait deadline: {diagnostic}, ticks={ticks}, slowest={slowest:?}"

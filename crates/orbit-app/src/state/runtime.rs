@@ -143,9 +143,9 @@ pub struct Runtime {
     pub theme_previews: Entity<crate::theme_picker::ThemePreviews>,
     pub text_files: Entity<super::text_files::TextFiles>,
     pub video_input_writes: Entity<crate::media::video_inputs::VideoInputWrites>,
-    /// Every mutation sent to the host, in order, for the tests that replay them.
+    /// How many mutations went to the host, for the timeout report of the tests.
     #[cfg(test)]
-    pub sent: std::rc::Rc<std::cell::RefCell<Vec<(&'static str, Value)>>>,
+    pub sent: std::rc::Rc<std::cell::Cell<usize>>,
 }
 
 /// `isReplaySafePresentationLibraryMutation`: intents addressed by stable ids can run again on a refreshed
@@ -431,9 +431,7 @@ impl Runtime {
         mutation: &Value,
     ) -> Result<Answer, String> {
         #[cfg(test)]
-        self.sent
-            .borrow_mut()
-            .push((kind.method(), mutation.clone()));
+        self.sent.update(|sent| sent + 1);
         let (host, path_for_call, mutation_for_call) =
             (self.host.clone(), path.to_string(), mutation.clone());
         let (base, items, generation) = cx.update(|cx| {
