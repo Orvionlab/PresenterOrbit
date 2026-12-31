@@ -2994,7 +2994,7 @@ pub fn mutate_presentation_library(
                 "Presentation library base title is required.",
             )?;
             let title = unique_presentation_library_title(base_title, &libraries);
-            let library_id = unique_presentation_library_id(&title, &libraries);
+            let library_id = unique_collection_id("library", &title, &libraries);
             let position = collection_insert_position(mutation, &libraries)?;
             libraries.insert(
                 position,
@@ -3003,19 +3003,9 @@ pub fn mutate_presentation_library(
             let workspace =
                 save_read_document(path, workspace, &json!({ "libraries": libraries }))?;
             return Ok(PresentationLibraryMutationResult {
-                workspace,
                 changed: true,
                 created_library_id: Some(library_id),
-                created_item_id: None,
-                created_playlist_id: None,
-                created_slide_id: None,
-                selected_slide_id: None,
-                created_arrangement_id: None,
-                copied_arrangement_id: None,
-                deleted_library_ids: Vec::new(),
-                deleted_item_ids: Vec::new(),
-                copied_item_ids: Vec::new(),
-                moved_item_ids: Vec::new(),
+                ..unchanged_presentation_library_result(workspace)
             });
         }
         "rename" => {
@@ -3046,21 +3036,7 @@ pub fn mutate_presentation_library(
                 .ok_or_else(|| "Presentation library must be an object.".to_string())?;
             let changed = object.get("title").and_then(Value::as_str) != Some(title);
             if !changed {
-                return Ok(PresentationLibraryMutationResult {
-                    workspace,
-                    changed: false,
-                    created_library_id: None,
-                    created_item_id: None,
-                    created_playlist_id: None,
-                    created_slide_id: None,
-                    selected_slide_id: None,
-                    created_arrangement_id: None,
-                    copied_arrangement_id: None,
-                    deleted_library_ids: Vec::new(),
-                    deleted_item_ids: Vec::new(),
-                    copied_item_ids: Vec::new(),
-                    moved_item_ids: Vec::new(),
-                });
+                return Ok(unchanged_presentation_library_result(workspace));
             }
             object.insert("title".to_string(), json!(title));
         }
@@ -3178,21 +3154,7 @@ pub fn mutate_presentation_library(
                 return Err("Presentation library reorder target was not found.".to_string());
             }
             if library_id == target_id {
-                return Ok(PresentationLibraryMutationResult {
-                    workspace,
-                    changed: false,
-                    created_library_id: None,
-                    created_item_id: None,
-                    created_playlist_id: None,
-                    created_slide_id: None,
-                    selected_slide_id: None,
-                    created_arrangement_id: None,
-                    copied_arrangement_id: None,
-                    deleted_library_ids: Vec::new(),
-                    deleted_item_ids: Vec::new(),
-                    copied_item_ids: Vec::new(),
-                    moved_item_ids: Vec::new(),
-                });
+                return Ok(unchanged_presentation_library_result(workspace));
             }
             let original = libraries.clone();
             let dragged = libraries.remove(dragged_index);
@@ -3207,21 +3169,7 @@ pub fn mutate_presentation_library(
             };
             libraries.insert(insert_index.min(libraries.len()), dragged);
             if libraries == original {
-                return Ok(PresentationLibraryMutationResult {
-                    workspace,
-                    changed: false,
-                    created_library_id: None,
-                    created_item_id: None,
-                    created_playlist_id: None,
-                    created_slide_id: None,
-                    selected_slide_id: None,
-                    created_arrangement_id: None,
-                    copied_arrangement_id: None,
-                    deleted_library_ids: Vec::new(),
-                    deleted_item_ids: Vec::new(),
-                    copied_item_ids: Vec::new(),
-                    moved_item_ids: Vec::new(),
-                });
+                return Ok(unchanged_presentation_library_result(workspace));
             }
         }
         "copyItems" | "addItems" => {
@@ -3428,19 +3376,9 @@ pub fn mutate_presentation_library(
                 &json!({ "libraries": libraries }),
             )?;
             return Ok(PresentationLibraryMutationResult {
-                workspace,
                 changed: true,
-                created_library_id: None,
-                created_item_id: None,
-                created_playlist_id: None,
-                created_slide_id: None,
-                selected_slide_id: None,
-                created_arrangement_id: None,
-                copied_arrangement_id: None,
-                deleted_library_ids: Vec::new(),
-                deleted_item_ids: Vec::new(),
                 copied_item_ids,
-                moved_item_ids: Vec::new(),
+                ..unchanged_presentation_library_result(workspace)
             });
         }
         "moveItems" => {
@@ -3503,25 +3441,8 @@ pub fn mutate_presentation_library(
                 }
             }
             let original = libraries.clone();
-            let item_id_set = item_ids.iter().map(String::as_str).collect::<HashSet<_>>();
-            for library in &mut libraries {
-                let object = library
-                    .as_object_mut()
-                    .ok_or_else(|| "Presentation library must be an object.".to_string())?;
-                let next_item_ids = object
-                    .get("itemIds")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|item_id| {
-                        item_id
-                            .as_str()
-                            .is_none_or(|item_id| !item_id_set.contains(item_id))
-                    })
-                    .collect::<Vec<_>>();
-                object.insert("itemIds".to_string(), Value::Array(next_item_ids));
-            }
+            let item_id_set = item_ids.iter().cloned().collect::<HashSet<_>>();
+            remove_library_items(&mut libraries, &item_id_set)?;
             let target = libraries[target_index]
                 .as_object_mut()
                 .ok_or_else(|| "Presentation library must be an object.".to_string())?;
@@ -3533,38 +3454,14 @@ pub fn mutate_presentation_library(
             target_item_ids.extend(item_ids.iter().cloned().map(Value::String));
             target.insert("itemIds".to_string(), Value::Array(target_item_ids));
             if libraries == original {
-                return Ok(PresentationLibraryMutationResult {
-                    workspace,
-                    changed: false,
-                    created_library_id: None,
-                    created_item_id: None,
-                    created_playlist_id: None,
-                    created_slide_id: None,
-                    selected_slide_id: None,
-                    created_arrangement_id: None,
-                    copied_arrangement_id: None,
-                    deleted_library_ids: Vec::new(),
-                    deleted_item_ids: Vec::new(),
-                    copied_item_ids: Vec::new(),
-                    moved_item_ids: Vec::new(),
-                });
+                return Ok(unchanged_presentation_library_result(workspace));
             }
             let workspace =
                 save_read_document(path, workspace, &json!({ "libraries": libraries }))?;
             return Ok(PresentationLibraryMutationResult {
-                workspace,
                 changed: true,
-                created_library_id: None,
-                created_item_id: None,
-                created_playlist_id: None,
-                created_slide_id: None,
-                selected_slide_id: None,
-                created_arrangement_id: None,
-                copied_arrangement_id: None,
-                deleted_library_ids: Vec::new(),
-                deleted_item_ids: Vec::new(),
-                copied_item_ids: Vec::new(),
                 moved_item_ids: item_ids,
+                ..unchanged_presentation_library_result(workspace)
             });
         }
         "deleteItems" => {
@@ -3587,25 +3484,8 @@ pub fn mutate_presentation_library(
                     "Presentation library item '{missing}' was not found."
                 ));
             }
-            let item_id_set = item_ids.iter().map(String::as_str).collect::<HashSet<_>>();
-            for library in &mut libraries {
-                let object = library
-                    .as_object_mut()
-                    .ok_or_else(|| "Presentation library must be an object.".to_string())?;
-                let next_item_ids = object
-                    .get("itemIds")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|item_id| {
-                        item_id
-                            .as_str()
-                            .is_none_or(|item_id| !item_id_set.contains(item_id))
-                    })
-                    .collect::<Vec<_>>();
-                object.insert("itemIds".to_string(), Value::Array(next_item_ids));
-            }
+            let item_id_set = item_ids.iter().cloned().collect::<HashSet<_>>();
+            remove_library_items(&mut libraries, &item_id_set)?;
             let library = library_items
                 .into_iter()
                 .filter(|item| {
@@ -3615,54 +3495,16 @@ pub fn mutate_presentation_library(
                 })
                 .collect::<Vec<_>>();
             let mut playlists = value_array(document, "playlist")?;
-            for playlist in &mut playlists {
-                let object = playlist
-                    .as_object_mut()
-                    .ok_or_else(|| "Playlist must be an object.".to_string())?;
-                let items = object
-                    .get("items")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|entry| {
-                        entry.get("type").and_then(Value::as_str) != Some("presentation")
-                            || entry
-                                .get("itemId")
-                                .and_then(Value::as_str)
-                                .is_none_or(|item_id| !item_id_set.contains(item_id))
-                    })
-                    .collect::<Vec<_>>();
-                let item_ids = items
-                    .iter()
-                    .filter(|entry| {
-                        entry.get("type").and_then(Value::as_str) == Some("presentation")
-                    })
-                    .filter_map(|entry| entry.get("itemId").and_then(Value::as_str))
-                    .map(|item_id| json!(item_id))
-                    .collect::<Vec<_>>();
-                object.insert("items".to_string(), Value::Array(items));
-                object.insert("itemIds".to_string(), Value::Array(item_ids));
-            }
+            remove_playlist_items(&mut playlists, &item_id_set)?;
             let workspace = save_read_document(
                 path,
                 with_presentations(&workspace, library),
                 &json!({ "libraries": libraries, "playlist": playlists }),
             )?;
             return Ok(PresentationLibraryMutationResult {
-                workspace,
                 changed: true,
-                created_library_id: None,
-                created_item_id: None,
-                created_playlist_id: None,
-                created_slide_id: None,
-                selected_slide_id: None,
-                created_arrangement_id: None,
-                copied_arrangement_id: None,
-                deleted_library_ids: Vec::new(),
                 deleted_item_ids: item_ids,
-                copied_item_ids: Vec::new(),
-                moved_item_ids: Vec::new(),
+                ..unchanged_presentation_library_result(workspace)
             });
         }
         "createPresentation" => {
@@ -3670,19 +3512,11 @@ pub fn mutate_presentation_library(
             let next = creation.with_item(&workspace);
             let workspace = save_read_document(path, next, &Value::Object(creation.patch))?;
             return Ok(PresentationLibraryMutationResult {
-                workspace,
                 changed: true,
-                created_library_id: None,
                 created_item_id: Some(creation.item_id),
                 created_playlist_id: creation.playlist_id,
-                created_slide_id: None,
-                selected_slide_id: None,
                 created_arrangement_id: creation.arrangement_id,
-                copied_arrangement_id: None,
-                deleted_library_ids: Vec::new(),
-                deleted_item_ids: Vec::new(),
-                moved_item_ids: Vec::new(),
-                copied_item_ids: Vec::new(),
+                ..unchanged_presentation_library_result(workspace)
             });
         }
         "delete" => {
@@ -3747,24 +3581,7 @@ pub fn mutate_presentation_library(
                     .and_then(Value::as_str)
                     .is_none_or(|id| !deleted_library_ids.contains(id))
             });
-            for library in &mut libraries {
-                let Some(object) = library.as_object_mut() else {
-                    return Err("Presentation library must be an object.".to_string());
-                };
-                let item_ids = object
-                    .get("itemIds")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|item_id| {
-                        item_id
-                            .as_str()
-                            .is_none_or(|item_id| !deleted_item_id_set.contains(item_id))
-                    })
-                    .collect();
-                object.insert("itemIds".to_string(), Value::Array(item_ids));
-            }
+            remove_library_items(&mut libraries, &deleted_item_id_set)?;
             let library = workspace
                 .presentations()
                 .iter()
@@ -3776,35 +3593,7 @@ pub fn mutate_presentation_library(
                 .cloned()
                 .collect::<Vec<_>>();
             let mut playlists = value_array(document, "playlist")?;
-            for playlist in &mut playlists {
-                let object = playlist
-                    .as_object_mut()
-                    .ok_or_else(|| "Playlist must be an object.".to_string())?;
-                let items = object
-                    .get("items")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|entry| {
-                        entry.get("type").and_then(Value::as_str) != Some("presentation")
-                            || entry
-                                .get("itemId")
-                                .and_then(Value::as_str)
-                                .is_none_or(|id| !deleted_item_id_set.contains(id))
-                    })
-                    .collect::<Vec<_>>();
-                let item_ids = items
-                    .iter()
-                    .filter(|entry| {
-                        entry.get("type").and_then(Value::as_str) == Some("presentation")
-                    })
-                    .filter_map(|entry| entry.get("itemId").and_then(Value::as_str))
-                    .map(|id| json!(id))
-                    .collect::<Vec<_>>();
-                object.insert("items".to_string(), Value::Array(items));
-                object.insert("itemIds".to_string(), Value::Array(item_ids));
-            }
+            remove_playlist_items(&mut playlists, &deleted_item_id_set)?;
             let workspace = save_read_document(
                 path,
                 with_presentations(&workspace, library),
@@ -3831,19 +3620,8 @@ pub fn mutate_presentation_library(
 
     let workspace = save_read_document(path, workspace, &json!({ "libraries": libraries }))?;
     Ok(PresentationLibraryMutationResult {
-        workspace,
         changed: true,
-        created_library_id: None,
-        created_item_id: None,
-        created_playlist_id: None,
-        created_slide_id: None,
-        selected_slide_id: None,
-        created_arrangement_id: None,
-        copied_arrangement_id: None,
-        deleted_library_ids: Vec::new(),
-        deleted_item_ids: Vec::new(),
-        copied_item_ids: Vec::new(),
-        moved_item_ids: Vec::new(),
+        ..unchanged_presentation_library_result(workspace)
     })
 }
 
@@ -6715,6 +6493,44 @@ fn mutate_presentation_arrangement(
     })
 }
 
+/// Takes the presentations `removed` out of every library.
+fn remove_library_items(libraries: &mut [Value], removed: &HashSet<String>) -> Result<(), String> {
+    for library in libraries {
+        let object = library
+            .as_object_mut()
+            .ok_or("Presentation library must be an object.")?;
+        let mut item_ids = value_array(object, "itemIds")?;
+        item_ids.retain(|id| id.as_str().is_none_or(|id| !removed.contains(id)));
+        object.insert("itemIds".to_string(), Value::Array(item_ids));
+    }
+    Ok(())
+}
+
+/// Takes the entries of the presentations `removed` out of every playlist.
+fn remove_playlist_items(playlists: &mut [Value], removed: &HashSet<String>) -> Result<(), String> {
+    for playlist in playlists {
+        let object = playlist
+            .as_object_mut()
+            .ok_or("Playlist must be an object.")?;
+        let mut items = value_array(object, "items")?;
+        items.retain(|entry| {
+            entry["type"] != "presentation"
+                || entry["itemId"]
+                    .as_str()
+                    .is_none_or(|id| !removed.contains(id))
+        });
+        let item_ids = items
+            .iter()
+            .filter(|entry| entry["type"] == "presentation")
+            .filter_map(|entry| entry["itemId"].as_str())
+            .map(|id| json!(id))
+            .collect();
+        object.insert("items".to_string(), Value::Array(items));
+        object.insert("itemIds".to_string(), Value::Array(item_ids));
+    }
+    Ok(())
+}
+
 fn unchanged_presentation_library_result(
     workspace: WorkspaceDocument,
 ) -> PresentationLibraryMutationResult {
@@ -6966,36 +6782,6 @@ fn unique_presentation_library_title(base_title: &str, libraries: &[Value]) -> S
         }
         index += 1;
     }
-}
-
-fn unique_presentation_library_id(title: &str, libraries: &[Value]) -> String {
-    let slug = title
-        .to_lowercase()
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() {
-                character
-            } else {
-                '-'
-            }
-        })
-        .collect::<String>()
-        .split('-')
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join("-");
-    let base = format!("library-{}", if slug.is_empty() { "item" } else { &slug });
-    let ids = libraries
-        .iter()
-        .filter_map(|library| library.get("id").and_then(Value::as_str))
-        .collect::<HashSet<_>>();
-    let mut candidate = base.clone();
-    let mut index = 2;
-    while ids.contains(candidate.as_str()) {
-        candidate = format!("{base}-{index}");
-        index += 1;
-    }
-    candidate
 }
 
 #[path = "playlist_creation.rs"]
@@ -8303,40 +8089,12 @@ fn unique_playlist_entry_title(base_title: &str, entries: &[Value]) -> String {
 
 fn unique_playlist_entry_id(entry_type: &str, title: &str, entries: &[Value]) -> String {
     let slug = playlist_slug(title);
-    let base = format!(
-        "{entry_type}-{}",
-        if slug.is_empty() {
-            "item"
-        } else {
-            slug.as_str()
-        }
-    );
-    let ids = entries
-        .iter()
-        .filter_map(|entry| entry.get("id").and_then(Value::as_str))
-        .collect::<HashSet<_>>();
-    let mut candidate = base.clone();
-    let mut index = 2;
-    while ids.contains(candidate.as_str()) {
-        candidate = format!("{base}-{index}");
-        index += 1;
-    }
-    candidate
+    let slug = if slug.is_empty() { "item" } else { &slug };
+    unique_record_id(&format!("{entry_type}-{slug}"), entries)
 }
 
 fn unique_presentation_entry_id(item_id: &str, entries: &[Value]) -> String {
-    let base = format!("presentation-{item_id}");
-    let ids = entries
-        .iter()
-        .filter_map(|entry| entry.get("id").and_then(Value::as_str))
-        .collect::<HashSet<_>>();
-    let mut candidate = base.clone();
-    let mut index = 2;
-    while ids.contains(candidate.as_str()) {
-        candidate = format!("{base}-{index}");
-        index += 1;
-    }
-    candidate
+    unique_record_id(&format!("presentation-{item_id}"), entries)
 }
 
 fn reorder_playlist_entries_by_anchors(
@@ -8604,33 +8362,26 @@ fn unique_copy_title(base_title: &str, values: &[Value]) -> String {
 }
 
 fn unique_collection_id(prefix: &str, title: &str, values: &[Value]) -> String {
-    let slug = title
+    let slug = collection_slug(title);
+    let slug = if slug.is_empty() { "item" } else { &slug };
+    unique_record_id(&format!("{prefix}-{slug}"), values)
+}
+
+fn collection_slug(title: &str) -> String {
+    title
         .to_lowercase()
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() {
-                character
-            } else {
-                '-'
-            }
-        })
-        .collect::<String>()
-        .split('-')
+        .split(|character: char| !character.is_ascii_alphanumeric())
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
-        .join("-");
-    let base = format!("{prefix}-{}", if slug.is_empty() { "item" } else { &slug });
-    let ids = values
-        .iter()
-        .filter_map(|value| value.get("id").and_then(Value::as_str))
-        .collect::<HashSet<_>>();
-    let mut candidate = base.clone();
-    let mut index = 2;
-    while ids.contains(candidate.as_str()) {
-        candidate = format!("{base}-{index}");
-        index += 1;
-    }
-    candidate
+        .join("-")
+}
+
+/// `base`, numbered from 2 when one of `records` already has that id.
+fn unique_record_id(base: &str, records: &[Value]) -> String {
+    unique_id(
+        base,
+        records.iter().filter_map(|record| record["id"].as_str()),
+    )
 }
 
 fn playlist_parent_id(playlists: &[Value], playlist: &Value) -> String {
@@ -9506,36 +9257,9 @@ fn copy_name<'a>(
 }
 
 fn unique_media_library_id(title: &str, libraries: &[Value]) -> String {
-    let slug = title
-        .to_lowercase()
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() {
-                character
-            } else {
-                '-'
-            }
-        })
-        .collect::<String>()
-        .split('-')
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join("-");
-    let base = format!(
-        "media-library-{}",
-        if slug.is_empty() { "library" } else { &slug }
-    );
-    let ids = libraries
-        .iter()
-        .filter_map(|library| library.get("id").and_then(Value::as_str))
-        .collect::<HashSet<_>>();
-    let mut candidate = base.clone();
-    let mut index = 2;
-    while ids.contains(candidate.as_str()) {
-        candidate = format!("{base}-{index}");
-        index += 1;
-    }
-    candidate
+    let slug = collection_slug(title);
+    let slug = if slug.is_empty() { "library" } else { &slug };
+    unique_record_id(&format!("media-library-{slug}"), libraries)
 }
 
 fn unique_copy_id(base_id: &str, ids: &HashSet<String>) -> String {
@@ -12124,6 +11848,33 @@ fn resolve_managed_references(folder: &Path, value: &mut Value) -> Result<(), St
     })
 }
 
+/// The keys that hold the path or URL of a workspace file.
+pub(crate) fn is_managed_reference(key: &str) -> bool {
+    matches!(
+        key,
+        "sourcePath"
+            | "sourceUrl"
+            | "thumbnailPath"
+            | "thumbnailUrl"
+            | "mediaFillSourcePath"
+            | "mediaFillUrl"
+            | "mediaUrl"
+            | "mediaSourcePath"
+            | "mediaPath"
+            | "backgroundMediaPath"
+            | "backgroundMediaUrl"
+            | "audioPath"
+            | "audioUrl"
+            | "logoImagePath"
+            | "logoImageUrl"
+            | "foregroundPath"
+            | "chordChartPath"
+            | "chordChartUrl"
+            | "artwork"
+            | "pagePaths"
+    )
+}
+
 fn map_managed_references(
     value: &mut Value,
     key: Option<&str>,
@@ -12144,33 +11895,7 @@ fn map_managed_references(
                 map_managed_references(value, key, map)?;
             }
         }
-        Value::String(value)
-            if matches!(
-                key,
-                Some(
-                    "sourcePath"
-                        | "sourceUrl"
-                        | "thumbnailPath"
-                        | "thumbnailUrl"
-                        | "mediaFillSourcePath"
-                        | "mediaFillUrl"
-                        | "mediaUrl"
-                        | "mediaSourcePath"
-                        | "mediaPath"
-                        | "backgroundMediaPath"
-                        | "backgroundMediaUrl"
-                        | "audioPath"
-                        | "audioUrl"
-                        | "logoImagePath"
-                        | "logoImageUrl"
-                        | "foregroundPath"
-                        | "chordChartPath"
-                        | "chordChartUrl"
-                        | "artwork"
-                        | "pagePaths"
-                )
-            ) =>
-        {
+        Value::String(value) if key.is_some_and(is_managed_reference) => {
             if let Some(mapped) = map(value)? {
                 *value = mapped;
             }

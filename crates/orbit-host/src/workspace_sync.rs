@@ -1003,32 +1003,8 @@ fn capture_reference(
 }
 
 fn is_asset_key(key: &str) -> bool {
-    matches!(
-        key,
-        "sourcePath"
-            | "sourceUrl"
-            | "assetFile"
-            | "thumbnailFile"
-            | "thumbnailPath"
-            | "thumbnailUrl"
-            | "mediaFillSourcePath"
-            | "mediaFillUrl"
-            | "mediaUrl"
-            | "mediaSourcePath"
-            | "mediaPath"
-            | "backgroundMediaPath"
-            | "backgroundMediaUrl"
-            | "audioPath"
-            | "audioUrl"
-            | "logoImagePath"
-            | "logoImageUrl"
-            | "foregroundPath"
-            | "chordChartPath"
-            | "chordChartUrl"
-            | "artwork"
-            | "pagePaths"
-            | "itemFiles"
-    )
+    matches!(key, "assetFile" | "thumbnailFile" | "itemFiles")
+        || crate::workspace::is_managed_reference(key)
 }
 
 fn resolve_asset_path(text: &str, key: &str, root: &Path) -> Result<Option<PathBuf>, String> {
@@ -1797,26 +1773,7 @@ fn plan_token(
     repository.scopes.hash(&mut hasher);
     destination.hash(&mut hasher);
     let mut dependency_ids = BTreeMap::new();
-    for field in [
-        "libraries",
-        "library",
-        "playlist",
-        "mediaLibraries",
-        "media",
-        "themes",
-        "props",
-        "propFolders",
-        "macros",
-        "macroCollections",
-        "messages",
-        "countdownTimers",
-        "clearGroups",
-        "stageLayouts",
-        "masks",
-        "audienceLooks",
-        "mediaEffectPresets",
-        "transitionPresets",
-    ] {
+    for field in RECORD_FIELDS {
         let values = workspace
             .get(field)
             .and_then(Value::as_array)
@@ -1933,26 +1890,7 @@ fn load_repository(root: &Path) -> Result<Repository, String> {
     if !content.is_object() {
         return Err("Sync repository content is invalid.".into());
     }
-    for field in [
-        "libraries",
-        "library",
-        "playlist",
-        "mediaLibraries",
-        "media",
-        "themes",
-        "props",
-        "propFolders",
-        "macros",
-        "macroCollections",
-        "messages",
-        "countdownTimers",
-        "clearGroups",
-        "stageLayouts",
-        "masks",
-        "audienceLooks",
-        "mediaEffectPresets",
-        "transitionPresets",
-    ] {
+    for field in RECORD_FIELDS {
         if !content.get(field).is_some_and(Value::is_array) {
             return Err(format!("Sync repository {field} collection is invalid."));
         }
@@ -2533,6 +2471,28 @@ fn paths_overlap(left: &Path, right: &Path) -> bool {
 pub(crate) fn package_scopes(root: &Path) -> Result<Vec<String>, String> {
     Ok(load_repository(root)?.scopes.into_iter().collect())
 }
+
+/// The collections a sync repository holds.
+const RECORD_FIELDS: [&str; 18] = [
+    "libraries",
+    "library",
+    "playlist",
+    "mediaLibraries",
+    "media",
+    "themes",
+    "props",
+    "propFolders",
+    "macros",
+    "macroCollections",
+    "messages",
+    "countdownTimers",
+    "clearGroups",
+    "stageLayouts",
+    "masks",
+    "audienceLooks",
+    "mediaEffectPresets",
+    "transitionPresets",
+];
 
 const ALL_SCOPES: [Scope; 7] = [
     Scope::Libraries,
