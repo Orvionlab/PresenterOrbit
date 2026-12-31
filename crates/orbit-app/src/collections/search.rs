@@ -532,18 +532,24 @@ impl SearchView {
         let state = input_state(query, window, cx);
         let prompt = Runtime::translator(cx).t("search.placeholder.library");
         state.update(cx, |field, cx| field.set_placeholder(prompt, window, cx));
-        let subscription =
-            cx.subscribe_in(&state, window, |this, state, event: &InputEvent, _, cx| {
+        let subscription = cx.subscribe_in(
+            &state,
+            window,
+            |this, state, event: &InputEvent, window, cx| {
                 match event {
                     InputEvent::Change => {
                         let value = state.read(cx).value().to_string();
                         this.change_query(&value, cx);
+                        if let Some(editor) = &mut this.lyrics {
+                            editor.set_query(value, window, cx);
+                        }
                     }
                     // The input consumes Enter itself, so the popover hears it here and not as a key press.
                     InputEvent::PressEnter { secondary, .. } if !secondary => this.press_enter(cx),
                     _ => {}
                 }
-            });
+            },
+        );
         self.input = Some((state, subscription));
         self.focus_attempts = 0;
     }

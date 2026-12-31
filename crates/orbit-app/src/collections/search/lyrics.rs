@@ -98,6 +98,17 @@ impl Editor {
             .unwrap_or_default()
     }
 
+    pub(super) fn set_query(
+        &mut self,
+        value: String,
+        window: &mut Window,
+        cx: &mut Context<SearchView>,
+    ) {
+        self.query
+            .update(cx, |field, cx| field.set_value(value, window, cx));
+        self.reset_query();
+    }
+
     fn reset_query(&mut self) {
         self.request += 1;
         self.pending = 0;
@@ -117,32 +128,39 @@ impl Editor {
         self.loading = None;
     }
     pub fn new(runtime: &Runtime, window: &mut Window, cx: &mut Context<SearchView>) -> Self {
-        let query = input_state("", window, cx);
+        let query = input_state(runtime.search.read(cx).query.clone(), window, cx);
         let prompt = Runtime::translator(cx).t("search.track");
         query.update(cx, |field, cx| field.set_placeholder(prompt, window, cx));
         let title = input_state("", window, cx);
         let text = growing_textarea_state("", 11, usize::MAX, window, cx);
-        let subscriptions =
-            vec![
-                cx.subscribe_in(&query, window, |view, _, event: &InputEvent, window, cx| {
-                    match event {
-                        InputEvent::PressEnter {
-                            secondary: false, ..
-                        } => {
-                            view.online_key("enter", false, window, cx);
-                        }
-                        InputEvent::Change => {
-                            if let Some(editor) = &mut view.lyrics {
-                                editor.reset_query();
-                                cx.notify();
-                            }
-                        }
-                        _ => {}
+        let subscriptions = vec![
+            cx.subscribe_in(
+                &query,
+                window,
+                |view, query, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter {
+                        secondary: false, ..
+                    } => {
+                        view.online_key("enter", false, window, cx);
                     }
-                }),
-                cx.subscribe(&text, |_, _, _: &InputEvent, cx| cx.notify()),
-                cx.subscribe(&title, |_, _, _: &InputEvent, cx| cx.notify()),
-            ];
+                    InputEvent::Change => {
+                        if let Some(editor) = &mut view.lyrics {
+                            editor.reset_query();
+                            cx.notify();
+                        }
+                        let value = query.read(cx).value().to_string();
+                        if let Some((input, _)) = &view.input {
+                            input
+                                .update(cx, |field, cx| field.set_value(value.clone(), window, cx));
+                        }
+                        view.change_query(&value, cx);
+                    }
+                    _ => {}
+                },
+            ),
+            cx.subscribe(&text, |_, _, _: &InputEvent, cx| cx.notify()),
+            cx.subscribe(&title, |_, _, _: &InputEvent, cx| cx.notify()),
+        ];
         let saved = runtime.output.read(cx).settings["generalSettings"].clone();
         let preset = saved[SIZE_SETTING]
             .as_str()
