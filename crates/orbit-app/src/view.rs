@@ -3351,6 +3351,7 @@ impl Render for AppView {
                 let error = error.clone();
                 root.p(theme.metrics.space_lg)
                     .child(Self::failure(&error, t, heading, cx))
+                    .child(self.startup_update.clone())
                     .into_any_element()
             }
             Status::NoWorkspace | Status::Ready => {

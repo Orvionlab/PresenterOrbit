@@ -6244,5 +6244,9 @@
   "errorReports.later": "Later vragen",
   "errorReports.off": "Niet versturen",
   "errorReports.on": "Rapporten versturen",
-  "settings.general.errorReports": "Foutrapporten versturen"
+  "settings.general.errorReports": "Foutrapporten versturen",
+  "updates.recovery.title": "Presenter Orbit",
+  "updates.recovery.check": "Presenter Orbit is de vorige keer niet goed gestart. Zoeken naar een update?",
+  "updates.recovery.install": "Presenter Orbit is de vorige keer niet goed gestart. Versie {version} is beschikbaar en kan dit oplossen.\n\nNu installeren? Het downloaden kan enkele minuten duren en toont geen venster. Daarna sluiten de app en de uitvoer, en start de app opnieuw.",
+  "updates.recovery.failed": "De update kon niet worden geïnstalleerd: {error}\n\nPresenter Orbit probeert nu te starten."
 }

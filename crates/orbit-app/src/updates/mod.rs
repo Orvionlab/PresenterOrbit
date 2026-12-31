@@ -8,6 +8,7 @@
 
 mod dialog;
 mod install;
+pub mod recovery;
 
 pub use dialog::{can_install, install_progress, StartupUpdate, PROGRESS_INTERVAL};
 
@@ -132,8 +133,8 @@ fn agent(timeout: Duration) -> ureq::Agent {
         .new_agent()
 }
 
-fn fetch_manifest(endpoint: &str) -> Result<Manifest, String> {
-    let mut response = agent(REQUEST_TIMEOUT)
+fn fetch_manifest(endpoint: &str, timeout: Duration) -> Result<Manifest, String> {
+    let mut response = agent(timeout)
         .get(endpoint)
         .call()
         .map_err(|error| format!("The update feed could not be read: {error}"))?;
@@ -237,7 +238,7 @@ impl AppUpdater {
         Ok(BusyGuard(&self.busy))
     }
 
-    fn check_now(&self, startup_check: bool) -> Result<Value, String> {
+    fn check_now(&self, startup_check: bool, timeout: Duration) -> Result<Value, String> {
         let Some(config) = &self.config else {
             return Ok(self.snapshot());
         };
@@ -255,7 +256,7 @@ impl AppUpdater {
                 ..status.clone()
             }
         });
-        match fetch_manifest(&config.endpoint)
+        match fetch_manifest(&config.endpoint, timeout)
             .and_then(|manifest| select(manifest, &self.current, &config.targets))
         {
             Ok(update) => {
@@ -364,7 +365,7 @@ impl Updater for GpuiUpdater {
     }
 
     fn check(&self, _host: &Host, startup_check: bool) -> Result<Value, String> {
-        self.core.check_now(startup_check)
+        self.core.check_now(startup_check, REQUEST_TIMEOUT)
     }
 
     fn install(&self, host: &Host) -> Result<Value, String> {

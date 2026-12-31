@@ -37,6 +37,8 @@ semver = "1"
 ureq = { version = "3.4", default-features = false, features = ["rustls", "gzip"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "tiff"] }
 qrcodegen = "1.8"
+# System dialogs before the first window opens; orbit-host uses it too.
+rfd = "0.15"
 # Error reports of release builds (docs/error-reports.md).
 sentry = { version = "0.49.6", default-features = false, features = ["contexts", "debug-images"] }
 # Addresses for the stack trace of an error report; already in the lockfile.

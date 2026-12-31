@@ -7405,6 +7405,7 @@ dependencies = [
  "proc-macro2",
  "qrcodegen",
  "raw-window-handle",
+ "rfd",
  "rusqlite",
  "semver",
  "sentry",

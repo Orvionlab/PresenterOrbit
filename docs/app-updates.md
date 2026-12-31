@@ -4,6 +4,14 @@ Release builds check for updates at startup. General settings also offers a manu
 
 The default development/build configuration has no endpoint or key. It reports that updates are unconfigured. No invented hosting URL or disposable signing key is shipped.
 
+## When the app does not start
+
+Each start marks `startup.lock` in the application data folder and clears the mark after ten seconds, or when the app quits normally. If the mark is still there at the next start, the app checks for an update first, for at most five seconds, and offers it in a system dialog (`updates/recovery.rs`). This happens before the window opens and before the graphics driver is used. Without a newer version the app starts as usual. If the operator turned the startup check off, the app asks before it checks. The dialogs show no download progress.
+
+If the window opens but the workspace or the host services fail to load, the normal startup check still runs and its dialog appears over the error.
+
+This cannot help when the process ends before the mark is made: a missing system library or missing Sample Content. Those need the installer from the website.
+
 ## Configure signed releases
 
 The updater verifies minisign signatures. Use the signing key that matches the public key in the installed app. A new key pair can be generated with `cargo tauri signer generate -w <path>` or `minisign -G`. The packaging script expects the Tauri format, which is the password-protected secret key file encoded as base64.

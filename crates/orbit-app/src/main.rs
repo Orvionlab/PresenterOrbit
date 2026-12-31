@@ -331,6 +331,18 @@ fn main() {
     } else {
         false
     };
+    let attempt = match arguments
+        .data_dir
+        .clone()
+        .map_or_else(carry_over::data_directory, Ok)
+    {
+        Ok(directory) => match updates::recovery::begin_start(&directory) {
+            updates::recovery::Start::Continue(attempt) => attempt.map(Rc::new),
+            updates::recovery::Start::Updating => return,
+        },
+        // The host reports the missing folder in the window.
+        Err(_) => None,
+    };
     let (host, host_services) =
         shell::build_controller_host(sender.clone(), arguments.data_dir.clone());
     match host.path().app_data_dir() {
@@ -364,10 +376,21 @@ fn main() {
             std::process::exit(1)
         })
     else {
+        if let Some(attempt) = &attempt {
+            attempt.succeeded();
+        }
         return;
     };
     application.run(move |cx: &mut App| {
         foreground::stop_output_on_quit(cx, host.clone());
+        if let Some(attempt) = &attempt {
+            let quitting = attempt.clone();
+            cx.on_app_quit(move |_| {
+                quitting.succeeded();
+                std::future::ready(())
+            })
+            .detach();
+        }
         cx.set_global(Translator::new("en"));
         init_theme(cx, AppearanceSettings::default(), cx.window_appearance());
         let control: Rc<dyn native_window::WindowControl> = Rc::new(PlatformControl::new(cx));
@@ -390,6 +413,15 @@ fn main() {
         cx.spawn(async move |cx| {
             let main = opening.await.expect("the main window opens");
             cx.update(|cx| {
+                if let Some(attempt) = attempt {
+                    cx.spawn(async move |cx| {
+                        cx.background_executor()
+                            .timer(updates::recovery::STARTED_AFTER)
+                            .await;
+                        attempt.succeeded();
+                    })
+                    .detach();
+                }
                 let view = main.view.downgrade();
                 cx.spawn(async move |cx| {
                     let answer = cx
@@ -408,24 +440,23 @@ fn main() {
                             Ok::<_, String>(updates::startup_check_enabled(&general))
                         })
                         .await;
-                    match answer {
-                        Err(error) => {
-                            let _ = view.update(cx, |view, cx| view.fail_host_startup(error, cx));
-                        }
-                        Ok(true) => {
-                            let host = update_host;
-                            let status = cx
-                                .background_spawn(async move { host.updater().check(&host, true) })
-                                .await;
-                            match status {
-                                Ok(status) => {
-                                    let _ =
-                                        view.update(cx, |view, cx| view.offer_update(status, cx));
-                                }
-                                Err(error) => eprintln!("[app-updates] {error}"),
+                    let host = update_host;
+                    let check = answer.unwrap_or_else(|error| {
+                        let _ = view.update(cx, |view, cx| view.fail_host_startup(error, cx));
+                        host.path()
+                            .app_data_dir()
+                            .is_ok_and(|directory| updates::recovery::check_enabled(&directory))
+                    });
+                    if check {
+                        let status = cx
+                            .background_spawn(async move { host.updater().check(&host, true) })
+                            .await;
+                        match status {
+                            Ok(status) => {
+                                let _ = view.update(cx, |view, cx| view.offer_update(status, cx));
                             }
+                            Err(error) => eprintln!("[app-updates] {error}"),
                         }
-                        Ok(false) => {}
                     }
                 })
                 .detach();
