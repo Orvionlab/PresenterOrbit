@@ -1,4 +1,5 @@
-// FFmpeg owns every codec object. The synchronous ABI passes stream metadata and borrowed RGB rows.
+// FFmpeg owns every codec object. The synchronous ABI passes stream metadata and borrowed rows:
+// RGB24 for SDR, YUV444P16 with a color description for HDR.
 #include <errno.h>
 #include <math.h>
 #include <stdint.h>
@@ -7,7 +8,9 @@
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/display.h>
+#include <libavutil/dovi_meta.h>
 #include <libavutil/hwcontext.h>
+#include <libavutil/mastering_display_metadata.h>
 #include <libavutil/opt.h>
 #include <libavutil/pixdesc.h>
 #include <libswscale/swscale.h>
@@ -54,7 +57,19 @@ static void forget_device(const AVBufferRef *failed) {
     UNLOCK();
 }
 
-typedef int (*Send)(void *, const uint8_t *, int, int, int, double, double, int);
+enum { COLOR_SDR, COLOR_PQ, COLOR_HLG, COLOR_DOLBY_VISION };
+
+// How to read HDR rows. The host compares it bytewise to reuse its lookup table, so it has no padding.
+typedef struct {
+    int kind, full_range, bt709_matrix, pivots[3];
+    int mmr_order[3][AV_DOVI_MAX_PIECES]; // 0 for a polynomial
+    double peak_nits, code_max;           // peak 0 when the file gives none
+    double pivot[3][AV_DOVI_MAX_PIECES + 1];
+    double coef[3][AV_DOVI_MAX_PIECES][22]; // the constant first
+    double ycc_to_rgb[9], ycc_offset[3], rgb_to_lms[9];
+} Color;
+
+typedef int (*Send)(void *, const uint8_t *const *, const int *, int, int, double, double, int, const Color *);
 // Whether playback is already past a frame that ends at this position, so it need not be converted.
 typedef int (*Late)(void *, double);
 
@@ -93,35 +108,41 @@ static int enable_hardware(AVCodecContext *ctx, const AVCodec *codec, Hardware *
     }
 }
 
-static int rotation(const AVStream *stream) {
+static const uint8_t *side_data(const AVStream *stream, enum AVPacketSideDataType type, size_t needed) {
 #if LIBAVFORMAT_VERSION_MAJOR >= 61
     const AVPacketSideData *side = av_packet_side_data_get(stream->codecpar->coded_side_data,
-        stream->codecpar->nb_coded_side_data, AV_PKT_DATA_DISPLAYMATRIX);
-    const uint8_t *matrix = side && side->size >= 9 * sizeof(int32_t) ? side->data : NULL;
+        stream->codecpar->nb_coded_side_data, type);
+    return side && side->size >= needed ? side->data : NULL;
 #else
     size_t size = 0;
-    const uint8_t *matrix = av_stream_get_side_data(stream, AV_PKT_DATA_DISPLAYMATRIX, &size);
-    if (size < 9 * sizeof(int32_t)) matrix = NULL;
+    const uint8_t *data = av_stream_get_side_data(stream, type, &size);
+    return size >= needed ? data : NULL;
 #endif
+}
+
+static int rotation(const AVStream *stream) {
+    const uint8_t *matrix = side_data(stream, AV_PKT_DATA_DISPLAYMATRIX, 9 * sizeof(int32_t));
     double angle = matrix ? -av_display_rotation_get((const int32_t *)matrix) : 0;
     return isfinite(angle) ? ((int)lround(angle / 90) + 4) % 4 : 0;
 }
 
 typedef struct {
     struct SwsContext *context;
-    int src_w, src_h, src_format, w, h;
+    int src_w, src_h, src_format, w, h, format, full_range;
 } Scaler;
 
 // sws_getCachedContext cannot request threads, and one thread barely converts 4K at 60 fps.
-static int prepare_scaler(Scaler *scale, const AVFrame *src, int w, int h) {
+static int prepare_scaler(Scaler *scale, const AVFrame *src, int w, int h, int format, int full_range) {
     if (scale->context && scale->src_w == src->width && scale->src_h == src->height &&
-        scale->src_format == src->format && scale->w == w && scale->h == h) return 0;
+        scale->src_format == src->format && scale->w == w && scale->h == h &&
+        scale->format == format && scale->full_range == full_range) return 0;
     sws_freeContext(scale->context);
     scale->context = sws_alloc_context();
     if (!scale->context) return AVERROR(ENOMEM);
     const struct { const char *name; int value; } options[] = {
         {"srcw", src->width}, {"srch", src->height}, {"src_format", src->format},
-        {"dstw", w}, {"dsth", h}, {"dst_format", AV_PIX_FMT_RGB24},
+        {"dstw", w}, {"dsth", h}, {"dst_format", format},
+        {"src_range", full_range}, {"dst_range", full_range},
         {"sws_flags", SWS_BICUBIC}, {"threads", 4},
     };
     int ret = 0;
@@ -138,11 +159,79 @@ static int prepare_scaler(Scaler *scale, const AVFrame *src, int w, int h) {
     scale->src_format = src->format;
     scale->w = w;
     scale->h = h;
+    scale->format = format;
+    scale->full_range = full_range;
     return 0;
 }
 
+// Dolby Vision without a base layer that other players understand.
+static int dolby_vision_only(const AVStream *stream) {
+    const AVDOVIDecoderConfigurationRecord *dovi = (const void *)side_data(stream, AV_PKT_DATA_DOVI_CONF, sizeof *dovi);
+    return dovi && dovi->dv_bl_signal_compatibility_id == 0;
+}
+
+static void describe_dolby_vision(const AVDOVIMetadata *dovi, Color *color) {
+    const AVDOVIRpuDataHeader *header = av_dovi_get_header(dovi);
+    const AVDOVIDataMapping *mapping = av_dovi_get_mapping(dovi);
+    const AVDOVIColorMetadata *meta = av_dovi_get_color(dovi);
+    double unit = ldexp(1, -header->coef_log2_denom);
+    color->kind = COLOR_DOLBY_VISION;
+    color->code_max = ldexp(1, header->bl_bit_depth) - 1;
+    for (int c = 0; c < 3; ++c) {
+        const AVDOVIReshapingCurve *curve = &mapping->curves[c];
+        color->pivots[c] = FFMIN(curve->num_pivots, AV_DOVI_MAX_PIECES + 1);
+        for (int i = 0; i < color->pivots[c]; ++i) color->pivot[c][i] = curve->pivots[i] / color->code_max;
+        for (int i = 0; i + 1 < color->pivots[c]; ++i) {
+            double *coef = color->coef[c][i];
+            if (curve->mapping_idc[i] == AV_DOVI_MAPPING_MMR) {
+                color->mmr_order[c][i] = FFMIN(curve->mmr_order[i], 3);
+                coef[0] = curve->mmr_constant[i] * unit;
+                for (int k = 0; k < color->mmr_order[c][i] * 7; ++k)
+                    coef[k + 1] = curve->mmr_coef[i][k / 7][k % 7] * unit;
+            } else {
+                for (int k = 0; k <= FFMIN(curve->poly_order[i], 2); ++k) coef[k] = curve->poly_coef[i][k] * unit;
+            }
+        }
+    }
+    for (int i = 0; i < 9; ++i) {
+        color->ycc_to_rgb[i] = av_q2d(meta->ycc_to_rgb_matrix[i]);
+        color->rgb_to_lms[i] = av_q2d(meta->rgb_to_lms_matrix[i]);
+    }
+    for (int i = 0; i < 3; ++i) color->ycc_offset[i] = av_q2d(meta->ycc_to_rgb_offset[i]);
+    double e = pow(meta->source_max_pq / 4095.0, 32 / 2523.0);
+    color->peak_nits = 10000 * pow(fmax(e - 3424 / 4096.0, 0) / (2413 / 128.0 - 2392 / 128.0 * e), 16384 / 2610.0);
+}
+
+static void describe_color(const AVStream *stream, const AVFrame *src, Color *color) {
+    const AVFrameSideData *side = av_frame_get_side_data(src, AV_FRAME_DATA_DOVI_METADATA);
+    // A frame whose metadata was lost keeps the description of the frame before it.
+    if (!side && color->kind == COLOR_DOLBY_VISION) return;
+    memset(color, 0, sizeof *color);
+    enum AVColorTransferCharacteristic transfer = src->color_trc != AVCOL_TRC_UNSPECIFIED
+        ? src->color_trc : stream->codecpar->color_trc;
+    const AVPixFmtDescriptor *format = av_pix_fmt_desc_get(src->format);
+    color->full_range = src->color_range == AVCOL_RANGE_JPEG && !(format && format->flags & AV_PIX_FMT_FLAG_RGB);
+    color->bt709_matrix = src->colorspace == AVCOL_SPC_BT709;
+    if (side && dolby_vision_only(stream)) {
+        describe_dolby_vision((const AVDOVIMetadata *)side->data, color);
+        return;
+    }
+    if (transfer == AVCOL_TRC_ARIB_STD_B67) color->kind = COLOR_HLG;
+    if (transfer != AVCOL_TRC_SMPTE2084) return;
+    color->kind = COLOR_PQ;
+    if ((side = av_frame_get_side_data(src, AV_FRAME_DATA_MASTERING_DISPLAY_METADATA))) {
+        const AVMasteringDisplayMetadata *mastering = (const void *)side->data;
+        if (mastering->has_luminance && mastering->max_luminance.den) color->peak_nits = av_q2d(mastering->max_luminance);
+    }
+    if ((side = av_frame_get_side_data(src, AV_FRAME_DATA_CONTENT_LIGHT_LEVEL))) {
+        const AVContentLightMetadata *light = (const void *)side->data;
+        if (light->MaxCLL) color->peak_nits = light->MaxCLL;
+    }
+}
+
 static int convert(Scaler *scale, AVFrame *rgb, const AVFrame *src,
-                   int max_w, int max_h) {
+                   int max_w, int max_h, const Color *color) {
+    int format = color->kind == COLOR_SDR ? AV_PIX_FMT_RGB24 : AV_PIX_FMT_YUV444P16LE;
     int w = src->width, h = src->height;
     if (w < 1 || h < 1 || w > 8192 || h > 8192) return AVERROR_INVALIDDATA;
     if (max_w && max_h) {
@@ -152,20 +241,27 @@ static int convert(Scaler *scale, AVFrame *rgb, const AVFrame *src,
     }
     if (w < 1 || h < 1 || w > 8192 || h > 8192 || (int64_t)w*h*3 > 128*1024*1024)
         return AVERROR_INVALIDDATA;
-    if (rgb->width != w || rgb->height != h) {
+    if (rgb->width != w || rgb->height != h || rgb->format != format) {
         av_frame_unref(rgb);
-        rgb->format = AV_PIX_FMT_RGB24;
+        rgb->format = format;
         rgb->width = w;
         rgb->height = h;
         int ret = av_frame_get_buffer(rgb, 32);
         if (ret < 0) return ret;
     }
-    int ret = prepare_scaler(scale, src, w, h);
+    int ret = prepare_scaler(scale, src, w, h, format, color->full_range);
     if (ret < 0) return ret;
+    const AVPixFmtDescriptor *source = av_pix_fmt_desc_get(src->format);
+    if (color->kind != COLOR_SDR && !(source && source->flags & AV_PIX_FMT_FLAG_RGB)) {
+        // YUV keeps its code values here; the host applies the matrix together with the tone mapping.
+        ret = sws_scale_frame(scale->context, rgb, src);
+        return ret < 0 ? ret : 0;
+    }
     const int *coeff = sws_getCoefficients(src->colorspace == AVCOL_SPC_UNSPECIFIED
         ? SWS_CS_DEFAULT : src->colorspace);
+    if (color->kind != COLOR_SDR) coeff = sws_getCoefficients(color->bt709_matrix ? SWS_CS_ITU709 : SWS_CS_BT2020);
     ret = sws_setColorspaceDetails(scale->context, coeff, src->color_range == AVCOL_RANGE_JPEG,
-        coeff, 1, 0, 1 << 16, 1 << 16);
+        coeff, color->kind == COLOR_SDR, 0, 1 << 16, 1 << 16);
     if (ret < 0) return ret;
     ret = sws_scale_frame(scale->context, rgb, src);
     return ret < 0 ? ret : 0;
@@ -209,6 +305,8 @@ static void describe(const AVStream *stream, StreamInfo *info) {
     const AVCodecParameters *par = stream->codecpar;
     const AVCodecDescriptor *descriptor = avcodec_descriptor_get(par->codec_id);
     const char *transfer = par->color_trc == AVCOL_TRC_UNSPECIFIED ? NULL : av_color_transfer_name(par->color_trc);
+    // It usually carries no transfer tag.
+    if (dolby_vision_only(stream)) transfer = "dolby-vision";
     info->present = 1;
     info->video = par->codec_type == AVMEDIA_TYPE_VIDEO;
     snprintf(info->codec, sizeof info->codec, "%s", descriptor ? descriptor->name : "unknown");
@@ -259,7 +357,7 @@ EXPORT int orbit_video_probe_v1(const char *path, MediaInfo *info, char *error, 
 
 #define CHECK(call) do { ret = (call); if (ret < 0) goto done; } while (0)
 
-EXPORT int orbit_video_decode_v2(const char *path, double start, int loop, int hardware,
+EXPORT int orbit_video_decode_v3(const char *path, double start, int loop, int hardware,
     int max_w, int max_h, void *user, void *token, int (*cancel)(void *), Send send, Late late, char *error, size_t capacity) {
     AVFormatContext *input = avformat_alloc_context();
     AVCodecContext *ctx = NULL;
@@ -268,6 +366,7 @@ EXPORT int orbit_video_decode_v2(const char *path, double start, int loop, int h
     AVFrame *frame = av_frame_alloc(), *cpu = av_frame_alloc(), *rgb = av_frame_alloc();
     AVFrame *held = av_frame_alloc();
     Scaler scale = {0};
+    Color color = {0};
     Hardware hw = {0};
     int ret = AVERROR(ENOMEM), emitted = 0;
     if (!input || !packet || !frame || !cpu || !rgb || !held) goto done;
@@ -345,13 +444,14 @@ EXPORT int orbit_video_decode_v2(const char *path, double start, int loop, int h
                 CHECK(av_frame_copy_props(cpu, frame));
                 src = cpu;
             }
-            CHECK(convert(&scale, rgb, src, turns % 2 ? max_h : max_w, turns % 2 ? max_w : max_h));
+            describe_color(stream, src, &color);
+            CHECK(convert(&scale, rgb, src, turns % 2 ? max_h : max_w, turns % 2 ? max_w : max_h, &color));
             av_frame_unref(cpu);
             av_frame_unref(frame);
             sent = 1;
             emitted = 1;
-            if (!send(user, rgb->data[0], rgb->width, rgb->height, rgb->linesize[0],
-                      seconds + offset, duration, turns)) { ret = 0; goto done; }
+            if (!send(user, (const uint8_t *const *)rgb->data, rgb->linesize, rgb->width, rgb->height,
+                      seconds + offset, duration, turns, &color)) { ret = 0; goto done; }
         }
         if (cancel(token) || !loop || !sent || duration <= 0) { ret = 0; break; }
         av_frame_unref(held);

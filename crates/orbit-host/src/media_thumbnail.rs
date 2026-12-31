@@ -147,8 +147,12 @@ pub(crate) fn asset_path(workspace_path: &Path, item: &Value) -> Result<PathBuf,
 }
 
 pub fn extract(source: &Path, seconds: f64) -> Result<Vec<u8>, String> {
+    encode_png(&extract_image(source, seconds)?)
+}
+
+fn encode_png(image: &image::DynamicImage) -> Result<Vec<u8>, String> {
     let mut png = Vec::new();
-    extract_image(source, seconds)?
+    image
         .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
         .map_err(|e| format!("Video thumbnail could not be encoded: {e}"))?;
     Ok(png)
@@ -189,6 +193,13 @@ pub fn extract_frame(source: &Path, seconds: f64, filter: Option<&str>) -> Resul
         .ok_or("Video duration could not be determined.")?;
     if seconds >= duration {
         return Err("Thumbnail time must be before the end of the video.".into());
+    }
+    // Only the playback decoder maps HDR to SDR. FFmpeg keeps the transparency of other videos.
+    if metadata["dynamicRange"]
+        .as_str()
+        .is_some_and(|range| range.starts_with("HDR"))
+    {
+        return encode_png(&crate::native_render::video_still(source, seconds, None)?);
     }
     let mut command = Command::new(ffmpeg_sidecar::paths::ffmpeg_path());
     command

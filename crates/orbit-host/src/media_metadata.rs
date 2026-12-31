@@ -137,10 +137,10 @@ fn metadata(value: &Value) -> Value {
     let dynamic_range = match stream["color_transfer"].as_str() {
         Some("smpte2084") => Some("HDR (PQ)"),
         Some("arib-std-b67") => Some("HDR (HLG)"),
-        Some(
-            "bt709" | "gamma22" | "gamma28" | "smpte170m" | "smpte240m" | "iec61966-2-1"
-            | "bt2020-10" | "bt2020-12",
-        ) => Some("SDR"),
+        // The adapter gives this name to Dolby Vision that has no HDR10, HLG or SDR base layer.
+        Some("dolby-vision") => Some("HDR (Dolby Vision)"),
+        // Most SDR files carry no transfer tag; HDR10 and HLG need one.
+        _ if stream["codec_type"] == "video" => Some("SDR"),
         _ => None,
     };
     let audio = value["streams"].as_array().and_then(|streams| {

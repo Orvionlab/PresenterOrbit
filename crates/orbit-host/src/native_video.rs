@@ -1,5 +1,6 @@
 //! Narrow, synchronous ABI to the FFmpeg adapter built from video/decoder.c.
 use super::{DecodedVideoFrame, VideoDecodeOptions, MAX_VIDEO_FRAME_BYTES};
+use crate::video_tone::{Color, ToneTable};
 use image::{DynamicImage, RgbImage};
 use libloading::Library;
 use std::{
@@ -11,8 +12,17 @@ use std::{
     },
 };
 
-type Receive =
-    unsafe extern "C" fn(*mut c_void, *const u8, c_int, c_int, c_int, f64, f64, c_int) -> c_int;
+type Receive = unsafe extern "C" fn(
+    *mut c_void,
+    *const *const u8,
+    *const c_int,
+    c_int,
+    c_int,
+    f64,
+    f64,
+    c_int,
+    *const Color,
+) -> c_int;
 type Decode = unsafe extern "C" fn(
     *const c_char,
     f64,
@@ -87,7 +97,7 @@ fn load() -> Result<DecoderLibrary, String> {
         let library = Library::new(&path);
         let library = library.map_err(|e| format!("Cannot load {}: {e}", path.display()))?;
         let decode = *library
-            .get::<Decode>(b"orbit_video_decode_v2\0")
+            .get::<Decode>(b"orbit_video_decode_v3\0")
             .map_err(|e| e.to_string())?;
         let prepare = *library
             .get::<unsafe extern "C" fn()>(b"orbit_video_prepare_v1\0")
@@ -189,6 +199,7 @@ struct Sink<'a> {
     late: &'a dyn Fn(f64) -> bool,
     emitted: bool,
     error: Option<String>,
+    tone: Option<ToneTable>,
 }
 
 unsafe extern "C" fn cancelled(token: *const AtomicBool) -> c_int {
@@ -204,22 +215,29 @@ unsafe extern "C" fn late(user: *mut c_void, end: f64) -> c_int {
 
 unsafe extern "C" fn receive(
     user: *mut c_void,
-    data: *const u8,
+    data: *const *const u8,
+    strides: *const c_int,
     width: c_int,
     height: c_int,
-    stride: c_int,
     position: f64,
     duration: f64,
     turns: c_int,
+    color: *const Color,
 ) -> c_int {
-    // The adapter invokes this synchronously on the calling thread, once per borrowed RGB frame.
+    // The adapter invokes this synchronously on the calling thread, once per borrowed frame. It passes the plane and
+    // stride arrays of that frame and a filled color description.
     let sink = unsafe { &mut *user.cast::<Sink<'_>>() };
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        if data.is_null()
+        let color = unsafe { &*color };
+        let (planes, bytes) = if color.is_hdr() { (3, 2) } else { (1, 3) };
+        let data = unsafe { std::slice::from_raw_parts(data, planes) };
+        let strides = unsafe { std::slice::from_raw_parts(strides, planes) };
+        if data.iter().any(|plane| plane.is_null())
             || !(1..=8192).contains(&width)
             || !(1..=8192).contains(&height)
-            || stride < width * 3
-            || stride > 8192 * 3 + 1024
+            || strides
+                .iter()
+                .any(|stride| !(width * bytes..=8192 * 3 + 1024).contains(stride))
             || !position.is_finite()
             || position < 0.
             || !duration.is_finite()
@@ -233,13 +251,31 @@ unsafe extern "C" fn receive(
         if size > MAX_VIDEO_FRAME_BYTES {
             return Err("Decoded video exceeds the frame budget.");
         }
-        let mut pixels = Vec::with_capacity(size);
-        for y in 0..height as usize {
-            // av_frame_get_buffer provides height rows, each with at least width*3 readable bytes.
-            pixels.extend_from_slice(unsafe {
-                std::slice::from_raw_parts(data.add(y * stride as usize), row)
-            });
-        }
+        // av_frame_get_buffer provides height rows, each with at least the checked width in readable bytes.
+        let line = |plane: usize, y: usize| unsafe {
+            std::slice::from_raw_parts(
+                data[plane].add(y * strides[plane] as usize),
+                (width * bytes) as usize,
+            )
+        };
+        let pixels = if color.is_hdr() {
+            if sink.tone.as_ref().is_none_or(|tone| !tone.fits(color)) {
+                sink.tone = Some(ToneTable::new(color));
+            }
+            let tone = sink.tone.as_ref().ok_or("Missing video tone table.")?;
+            let plane = |index: usize| {
+                (0..height as usize)
+                    .map(|y| line(index, y))
+                    .collect::<Vec<_>>()
+            };
+            tone.convert(&[plane(0), plane(1), plane(2)], row)
+        } else {
+            let mut pixels = Vec::with_capacity(size);
+            for y in 0..height as usize {
+                pixels.extend_from_slice(line(0, y));
+            }
+            pixels
+        };
         let image = RgbImage::from_raw(width as u32, height as u32, pixels)
             .ok_or("Invalid video dimensions.")?;
         let image = match turns {
@@ -292,6 +328,7 @@ pub(super) fn decode(
         late: &late_frame,
         emitted: false,
         error: None,
+        tone: None,
     };
     let decoder = library()?;
     for hardware in [true, false] {
