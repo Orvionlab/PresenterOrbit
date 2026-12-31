@@ -9054,6 +9054,7 @@ fn duplicate_media_library(
             .cloned()
             .unwrap_or_else(|| json!([])),
     );
+    let mut copied_ids = HashMap::new();
     let copied_media = if is_smart {
         library_copy.remove("smartFiles");
         // Smart-library rows are a scanner result, not authored workspace data.
@@ -9080,15 +9081,26 @@ fn duplicate_media_library(
                     .and_then(Value::as_str)
                     .filter(|value| !value.is_empty())
                     .ok_or_else(|| "Media entry id is required.".to_string())?;
-                item.insert(
-                    "id".to_string(),
-                    json!(unique_copy_id(id, &existing_media_ids)),
-                );
+                let copied = unique_copy_id(id, &existing_media_ids);
+                copied_ids.insert(id.to_string(), copied.clone());
+                item.insert("id".to_string(), json!(copied));
                 item.insert("libraryId".to_string(), json!(copy_id));
                 Ok(Value::Object(item))
             })
             .collect::<Result<Vec<_>, String>>()?
     };
+    for key in [true, false].map(crate::remote_media::media_order_key) {
+        for id in library_copy
+            .get_mut(key)
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(copied) = id.as_str().and_then(|id| copied_ids.get(id)) {
+                *id = json!(copied);
+            }
+        }
+    }
     libraries.push(Value::Object(library_copy));
     media.extend(copied_media);
     Ok((libraries, media, Some(copy_id)))
@@ -9352,9 +9364,29 @@ pub fn add_media_assets_to_library(
                 .ok_or("Media asset file is required.")
         })
         .collect::<Result<Vec<_>, _>>()?;
+    let shown: Vec<_> = libraries
+        .iter()
+        .find(|library| library["id"] == library_id)
+        .map(|library| crate::remote_media::library_items(media, library))
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|item| item["id"].as_str())
+        .collect();
     let library = media_library_object_mut(libraries, library_id)?;
     if library.get("type").and_then(Value::as_str) != Some("playlist") {
         return Err("Media assets can only be added to media playlists.".to_string());
+    }
+    let order = library
+        .entry(crate::remote_media::media_order_key(
+            by_id[ids[0]]["type"] == "audio",
+        ))
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .ok_or("Media playlist order must be an array.")?;
+    for id in shown.iter().chain(ids) {
+        if !order.iter().any(|entry| entry == id) {
+            order.push(json!(id));
+        }
     }
     let item_files = library
         .entry("itemFiles".to_string())

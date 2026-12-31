@@ -496,6 +496,7 @@ impl MediaBin {
                 cx.listener(|this, event, window, cx| this.audio_items_key(event, window, cx)),
             )
             .child(items)
+            .children(self.empty_drop_frame(true, cx))
             .child(
                 gpui::canvas(
                     move |bounds, _, _| *painted.borrow_mut() = Some(bounds),
@@ -518,8 +519,8 @@ impl MediaBin {
                     this.graphics_move(event.event.position, cx)
                 },
             ))
-            .on_drop::<tree::AssetDrag>(cx.listener(|this, _, _, cx| {
-                this.graphics_finish(cx);
+            .on_drop::<tree::AssetDrag>(cx.listener(|this, drag: &tree::AssetDrag, _, cx| {
+                this.drop_assets(drag, cx);
                 cx.stop_propagation();
             }))
             .on_mouse_up(

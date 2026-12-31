@@ -1727,10 +1727,7 @@ fn build_screen_scene_base(
                             && library["id"] == *playlist
                             && library["mediaType"] == "audio"
                             && library["type"] == "playlist"
-                            && (audio["libraryId"] == library["id"]
-                                || library["itemFiles"]
-                                    .as_array()
-                                    .is_some_and(|files| files.contains(&audio["assetFile"])))
+                            && crate::remote_media::library_shows(library, audio)
                     })
                     .ok_or("Selected audio playlist is invalid or does not contain the asset.")?,
             )

@@ -20,33 +20,44 @@ pub(crate) fn catalog(workspace: &(impl crate::WorkspaceRead + ?Sized)) -> Resul
     Ok(json!(bins))
 }
 
-/// The media a library shows, in its order: items filed in it and items whose asset file it lists.
+/// The library field with the ids of its media in display order.
+pub fn media_order_key(audio: bool) -> &'static str {
+    if audio {
+        "audioOrder"
+    } else {
+        "graphicsOrder"
+    }
+}
+
+/// Whether a library shows an item: one filed in it, or one it references from another library. Duplicates share
+/// an asset file, so a library with an order shows only the ones that order names.
+pub(crate) fn library_shows(library: &Value, asset: &Value) -> bool {
+    asset["libraryId"].as_str() == library["id"].as_str()
+        || library["itemFiles"].as_array().is_some_and(|files| {
+            asset
+                .get("assetFile")
+                .is_some_and(|file| files.contains(file))
+        }) && library[media_order_key(asset["type"] == "audio")]
+            .as_array()
+            .is_none_or(|order| order.contains(&asset["id"]))
+}
+
+/// The media a library shows, in its order.
 pub(crate) fn library_items<'a>(assets: &'a [Value], library: &Value) -> Vec<&'a Value> {
-    let files = library.get("itemFiles").and_then(Value::as_array);
     let mut items: Vec<&Value> = assets
         .iter()
-        .filter(|asset| {
-            asset["libraryId"].as_str() == library["id"].as_str()
-                || files.is_some_and(|files| {
-                    asset
-                        .get("assetFile")
-                        .is_some_and(|file| files.contains(file))
-                })
-        })
+        .filter(|asset| library_shows(library, asset))
         .collect();
-    if library["type"] == "playlist" && library["mediaType"] == "audio" {
-        order_audio_playlist_items(&mut items, library);
-    } else if let Some(order) = library
-        .get("graphicsOrder")
-        .and_then(Value::as_array)
-        .filter(|_| library["mediaType"] != "audio")
-    {
+    let audio = library["mediaType"] == "audio";
+    if let Some(order) = library[media_order_key(audio)].as_array() {
         items.sort_by_key(|asset| {
             order
                 .iter()
                 .position(|id| id == &asset["id"])
                 .unwrap_or(order.len())
         });
+    } else if audio && library["type"] == "playlist" {
+        order_audio_playlist_items(&mut items, library);
     }
     items
 }
@@ -298,21 +309,14 @@ fn playlist_neighbor(
             })
         })
         .ok_or("An authored audio playlist is required.")?;
-    let mut items: Vec<&Value> = workspace["media"]
+    let assets = workspace["media"]
         .as_array()
-        .ok_or("Workspace media must be an array.")?
-        .iter()
-        .filter(|item| {
-            item["type"] == "audio"
-                && (item["libraryId"] == library["id"]
-                    || library["itemFiles"].as_array().is_some_and(|files| {
-                        item.get("assetFile")
-                            .is_some_and(|file| files.contains(file))
-                    }))
-        })
+        .ok_or("Workspace media must be an array.")?;
+    let tracks: Vec<Value> = library_items(assets, library)
+        .into_iter()
+        .filter(|item| item["type"] == "audio")
+        .map(|item| item["id"].clone())
         .collect();
-    order_audio_playlist_items(&mut items, library);
-    let tracks: Vec<Value> = items.iter().map(|item| item["id"].clone()).collect();
     if payload["playlistOrder"] != json!(tracks) {
         return Err("The audio playlist order has changed. Refresh the remote.".into());
     }

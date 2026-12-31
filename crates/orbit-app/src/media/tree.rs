@@ -1,5 +1,5 @@
 use super::*;
-use crate::collections::drag::tree_drop_marker;
+use crate::collections::drag::{tree_drop_frame, tree_drop_marker};
 use crate::collections::selection::{
     adjacent_row, dismiss_on_click_outside, vertical_direction, Modifiers, RowSelection,
 };
@@ -27,6 +27,8 @@ pub(crate) struct AssetDrag {
     pub(crate) id: String,
     pub(super) title: String,
     pub(crate) workspace: String,
+    /// The library the drag started in.
+    pub(super) library: String,
     pub(crate) slide_media: std::sync::Arc<[String]>,
     pub(crate) video_settings: Option<Value>,
 }
@@ -84,6 +86,9 @@ impl MediaBin {
         } else {
             self.library = id.to_owned();
         }
+        let order = library_order(&self.libraries, audio);
+        self.library_selection_mut(audio)
+            .select(&order, id, Default::default());
         self.selected.clear();
         self.rebuild();
         cx.notify();
@@ -167,9 +172,10 @@ impl MediaBin {
             }
             return;
         }
-        self.library_selection_mut(audio)
-            .select(&order, id, Default::default());
-        if !folder {
+        if folder {
+            self.library_selection_mut(audio)
+                .select(&order, id, Default::default());
+        } else {
             self.open_media_library(id, audio, cx);
         }
         let scroll = if audio {
@@ -181,12 +187,40 @@ impl MediaBin {
         cx.notify();
     }
 
-    fn add_dragged_assets(&mut self, drag: &AssetDrag, target: &str, cx: &mut Context<Self>) {
+    /// A drop on the open playlist: a reorder, or media from the playlist the drag started in.
+    pub(super) fn drop_assets(&mut self, drag: &AssetDrag, cx: &mut Context<Self>) {
+        let target = self.library_for(drag.audio).clone();
+        if drag.library == target {
+            self.graphics_finish(cx);
+            return;
+        }
+        let place = self
+            .graphics_drop
+            .take()
+            .filter(|(_, _, library)| *library == target)
+            .map(|(item, after, _)| (item, after));
+        self.add_dragged_assets(drag, &target, place, cx);
+    }
+
+    /// An empty playlist has no gaps to mark, so its whole area shows that it takes the drag in.
+    pub(super) fn empty_drop_frame(&self, audio: bool, cx: &App) -> Option<gpui::AnyElement> {
+        let rows = if audio { &self.audio_rows } else { &self.rows };
+        self.graphics_press
+            .as_ref()
+            .filter(|press| press.active && press.audio == audio && rows.is_empty())
+            .map(|_| tree_drop_frame(cx))
+    }
+
+    /// Moves the media next to the item in `place`, or else to the end. Smart playlists and Orbit Content keep theirs.
+    fn add_dragged_assets(
+        &mut self,
+        drag: &AssetDrag,
+        target: &str,
+        place: Option<(String, bool)>,
+        cx: &mut Context<Self>,
+    ) {
         self.graphics_cancel(cx);
-        if self.workspace.is_empty()
-            || drag.workspace != self.workspace
-            || self.library_for(drag.audio) == target
-        {
+        if self.workspace.is_empty() || drag.workspace != self.workspace || drag.library == target {
             return;
         }
         let backgrounds: std::collections::HashMap<_, _> = self
@@ -194,6 +228,17 @@ impl MediaBin {
             .iter()
             .map(|item| (text(item, "id"), item))
             .collect();
+        let audio = drag.audio;
+        let key = orbit_host::media_order_key(audio);
+        let source_is = |kind: &str| {
+            self.libraries
+                .iter()
+                .any(|library| library["id"] == drag.library && library["type"] == kind)
+        };
+        let moves =
+            drag.library != orbit_host::motion_background::LIBRARY_ID && source_is("playlist");
+        let smart = source_is("smart");
+        let mut media = self.media.clone();
         let mut files = Vec::new();
         let mut copies = Vec::new();
         let mut order = Vec::new();
@@ -201,14 +246,32 @@ impl MediaBin {
             if let Some(item) = backgrounds.get(id.as_str()) {
                 // Generated backgrounds belong to one playlist, unlike shared media files.
                 let mut copy = (*item).clone();
-                let id = format!("background-{}", uuid::Uuid::new_v4());
+                let id = if moves {
+                    id.clone()
+                } else {
+                    format!("background-{}", uuid::Uuid::new_v4())
+                };
                 copy["id"] = json!(id);
                 copy["libraryId"] = json!(target);
                 copies.push(copy);
                 order.push(id);
+            } else if let Some(item) = self.media.iter().find(|item| smart && item["id"] == *id) {
+                // Saving copies the file from the linked folder into the workspace, as an import does.
+                let mut copy = item.clone();
+                let id = uuid::Uuid::new_v4().to_string();
+                copy["id"] = json!(id);
+                copy["libraryId"] = json!(target);
+                media.push(copy);
+                order.push(id);
             } else {
-                files.push(id.as_str());
                 order.push(id.clone());
+                match media.iter_mut().find(|item| item["id"] == *id) {
+                    Some(item) if moves && item["libraryId"] == drag.library => {
+                        item["libraryId"] = json!(target);
+                    }
+                    Some(item) if item["libraryId"] == target => {}
+                    _ => files.push(id.as_str()),
+                }
             }
         }
         let mut libraries = self.libraries.clone();
@@ -223,34 +286,78 @@ impl MediaBin {
                 return;
             }
         }
-        if !drag.audio {
-            let Some(library) = libraries
-                .iter_mut()
-                .find(|item| item["id"] == target && item["type"] == "playlist")
-            else {
-                return;
+        if let Some(source) = libraries
+            .iter_mut()
+            .find(|library| moves && library["id"] == drag.library)
+        {
+            let mut left: Vec<String> = match source[key].as_array() {
+                Some(order) => order
+                    .iter()
+                    .filter_map(|id| id.as_str().map(str::to_owned))
+                    .collect(),
+                None => model::selection(&self.media, &self.libraries, audio, &drag.library)
+                    .into_iter()
+                    .map(|item| text(item, "id").to_owned())
+                    .collect(),
             };
-            let mut ids: Vec<_> = model::selection(&self.media, &self.libraries, false, target)
-                .into_iter()
-                .map(|item| text(item, "id").to_owned())
-                .collect();
+            left.retain(|id| !drag.ids.contains(id));
+            source[key] = json!(left);
+        }
+        let Some(library) = libraries
+            .iter_mut()
+            .find(|item| item["id"] == target && item["type"] == "playlist")
+        else {
+            return;
+        };
+        let mut ids: Vec<_> = model::selection(&self.media, &self.libraries, audio, target)
+            .into_iter()
+            .map(|item| text(item, "id").to_owned())
+            .collect();
+        if !audio {
             ids.extend(
                 self.backgrounds
                     .iter()
                     .filter(|item| item["libraryId"] == target)
                     .map(|item| text(item, "id").to_owned()),
             );
-            if let Some(previous) = library["graphicsOrder"].as_array() {
-                model::sort_by_order(&mut ids, previous, String::as_str);
-            }
-            let mut seen: HashSet<_> = ids.iter().cloned().collect();
-            ids.extend(order.into_iter().filter(|id| seen.insert(id.clone())));
-            library["graphicsOrder"] = json!(ids);
         }
-        let audio = drag.audio;
+        if let Some(previous) = library[key].as_array() {
+            model::sort_by_order(&mut ids, previous, String::as_str);
+        }
+        if place.is_none() {
+            order.retain(|id| !ids.contains(id));
+        }
+        let gap = place
+            .and_then(|(item, after)| {
+                let index = ids.iter().position(|id| *id == item)?;
+                Some(index + usize::from(after))
+            })
+            .unwrap_or(ids.len());
+        let at = ids[..gap].iter().filter(|id| !order.contains(id)).count();
+        ids.retain(|id| !order.contains(id));
+        ids.splice(at..at, order);
+        library[key] = json!(ids);
+        if moves && audio {
+            let live = &self.runtime.output.read(cx).live["selectedAudio"];
+            // The output refuses a playlist without its track, so a playing track that moves away plays on by itself.
+            if live["playlistId"] == drag.library
+                && drag.ids.iter().any(|id| live["id"] == id.as_str())
+            {
+                self.runtime.output.update(cx, |output, cx| {
+                    output.edit_live(|live| {
+                        if let Some(selected) = live["selectedAudio"].as_object_mut() {
+                            selected.remove("playlistId");
+                        }
+                    });
+                    cx.notify();
+                });
+            }
+        }
         let target = target.to_owned();
-        self.save_media_edit(None, Some(libraries), cx, move |this, cx| {
+        self.save_media_edit(Some(media), Some(libraries), cx, move |this, cx| {
             if !copies.is_empty() {
+                this.backgrounds
+                    .retain(|item| !copies.iter().any(|copy| copy["id"] == item["id"]));
                 this.backgrounds.extend(copies);
                 this.runtime.output.update(cx, |output, cx| {
                     output.edit_live(|live| live["backgrounds"] = json!(this.backgrounds));
@@ -393,7 +500,36 @@ impl MediaBin {
         };
         self.library_drop = Some((over.to_owned(), mode));
         if collapsed && mode == DropMode::Inside {
-            self.open_folder_after_delay(over, audio, cx);
+            self.open_library_after_delay(over, audio, cx);
+        }
+    }
+    /// Marks the playlist that takes dragged media in. Resting on a playlist or a closed folder opens it.
+    fn drag_assets_over_library(
+        &mut self,
+        over: &str,
+        event: &gpui::DragMoveEvent<AssetDrag>,
+        cx: &mut Context<Self>,
+    ) {
+        let drag = event.drag(cx);
+        let (audio, own) = (drag.audio, drag.library == over);
+        if !event.bounds.contains(&event.event.position) || drag.workspace != self.workspace {
+            return;
+        }
+        let open = self.library_for(audio) == over;
+        let opens = self.libraries.iter().any(|library| {
+            library["id"] == over
+                && match library["type"].as_str() {
+                    Some("folder") => library["collapsed"] == true,
+                    Some("playlist") => !(own && open),
+                    _ => false,
+                }
+        });
+        if opens {
+            self.library_drop = Some((over.to_owned(), DropMode::Inside));
+            if !open {
+                self.open_library_after_delay(over, audio, cx);
+            }
+            cx.notify();
         }
     }
     /// Marks the end of the root for a drag over a tree. A drag elsewhere clears only the mark of this tree.
@@ -490,7 +626,7 @@ impl MediaBin {
         })
         .detach();
     }
-    fn open_folder_after_delay(&mut self, id: &str, audio: bool, cx: &mut Context<Self>) {
+    fn open_library_after_delay(&mut self, id: &str, audio: bool, cx: &mut Context<Self>) {
         if self
             .folder_open
             .as_ref()
@@ -498,7 +634,8 @@ impl MediaBin {
         {
             return;
         }
-        let folder = id.to_owned();
+        let id = id.to_owned();
+        let pending = id.clone();
         let task = cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(crate::collections::drag::FOLDER_OPEN_DELAY)
@@ -508,17 +645,31 @@ impl MediaBin {
                 let hovered = this
                     .library_drop
                     .as_ref()
-                    .is_some_and(|(target, mode)| *target == folder && *mode == DropMode::Inside);
-                let collapsed = this
+                    .is_some_and(|(target, mode)| *target == id && *mode == DropMode::Inside);
+                let Some(library) = this
                     .libraries
                     .iter()
-                    .any(|library| library["id"] == folder && library["collapsed"] == true);
-                if hovered && collapsed && cx.has_active_drag() {
-                    this.toggle_folder(&folder, audio, cx);
+                    .find(|library| library["id"] == id)
+                    .filter(|_| hovered && cx.has_active_drag())
+                else {
+                    return;
+                };
+                if library["type"] == "folder" {
+                    if library["collapsed"] == true {
+                        this.toggle_folder(&id, audio, cx);
+                    }
+                    return;
+                }
+                this.open_media_library(&id, audio, cx);
+                // The drag goes on in the opened playlist, where it picks a place.
+                if let Some(press) = this.graphics_press.as_mut() {
+                    press.library = id;
+                    press.active = true;
+                    this.suppress_click = true;
                 }
             });
         });
-        self.folder_open = Some((id.to_owned(), task));
+        self.folder_open = Some((pending, task));
     }
     fn toggle_folder(&mut self, id: &str, audio: bool, cx: &mut Context<Self>) {
         let mut libraries = self.libraries.clone();
@@ -775,6 +926,9 @@ impl MediaBin {
             .retain(|id| rows.iter().any(|(library, _)| library["id"] == id));
         let marker = self.library_drop.as_ref().and_then(|(target, mode)| {
             let target = rows.iter().position(|(row, _)| row["id"] == *target)?;
+            if *mode == DropMode::Inside && rows[target].0["type"] != "folder" {
+                return None;
+            }
             let depths: Vec<usize> = rows.iter().map(|(_, depth)| *depth).collect();
             Some(tree_drop_marker(&depths, target, *mode))
         });
@@ -803,6 +957,12 @@ impl MediaBin {
             let row_id = id.clone();
             let folder = library["type"] == "folder";
             let collapsed = library["collapsed"] == true;
+            let receives = !folder
+                && self
+                    .library_drop
+                    .as_ref()
+                    .is_some_and(|(target, mode)| *target == id && *mode == DropMode::Inside);
+            let over_assets = id.clone();
             let mut row = list_row(
                 SharedString::from(format!("media-library-{id}")),
                 selected,
@@ -870,6 +1030,7 @@ impl MediaBin {
                     .flatten(),
             );
             row = row
+                .when(receives, |row| row.child(tree_drop_frame(cx)))
                 .role(gpui::Role::Button)
                 .aria_label(text(&library, "title").to_string())
                 .aria_selected(selected)
@@ -985,9 +1146,18 @@ impl MediaBin {
                     cx.notify();
                     this.move_library(&drag.ids, &target, placement.as_str(), audio, cx);
                 }))
+                .on_drag_move::<AssetDrag>(cx.listener(
+                    move |this, event: &gpui::DragMoveEvent<AssetDrag>, _, cx| {
+                        if event.drag(cx).audio == audio {
+                            this.drag_assets_over_library(&over_assets, event, cx);
+                        }
+                    },
+                ))
                 .on_drop::<AssetDrag>(cx.listener(move |this, drag: &AssetDrag, _, cx| {
+                    this.library_drop = None;
+                    cx.notify();
                     if drag.audio == audio && !folder {
-                        this.add_dragged_assets(drag, &add, cx);
+                        this.add_dragged_assets(drag, &add, None, cx);
                     }
                 }));
             rows_out.push(row.into_any_element());
@@ -1024,6 +1194,13 @@ impl MediaBin {
             move |this, event: &gpui::DragMoveEvent<ExternalPaths>, _, cx| {
                 if may_hold_folder(event.drag(cx)) {
                     this.drag_over_libraries(&[], audio, event, cx);
+                }
+            },
+        ))
+        .on_drag_move::<AssetDrag>(cx.listener(
+            move |this, event: &gpui::DragMoveEvent<AssetDrag>, _, cx| {
+                if event.drag(cx).audio == audio && this.library_drop.take().is_some() {
+                    cx.notify();
                 }
             },
         ))

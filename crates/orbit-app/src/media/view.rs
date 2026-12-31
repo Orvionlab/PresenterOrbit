@@ -691,7 +691,6 @@ impl MediaBin {
     fn rebuild(&mut self) {
         self.preparation.revision += 1;
         self.marquee = None;
-        self.graphics_press = None;
         self.graphics_drop = None;
         self.card_bounds.borrow_mut().clear();
         self.audio_card_bounds.borrow_mut().clear();
@@ -1829,6 +1828,7 @@ impl MediaBin {
             id: id.clone(),
             title: title.clone(),
             workspace: self.workspace.clone(),
+            library: self.library_for(audio).clone(),
             video_settings: (item["type"] == "video").then(|| {
                 let mut settings = json!({});
                 for key in [
@@ -2414,6 +2414,7 @@ impl Render for MediaBin {
                 }),
             )
             .child(body)
+            .children(self.empty_drop_frame(false, cx))
             .child(orbit_ui::controls::Marquee::overlay(
                 self.marquee,
                 cx,
@@ -2442,7 +2443,9 @@ impl Render for MediaBin {
                     this.graphics_move(event.event.position, cx)
                 },
             ))
-            .on_drop::<tree::AssetDrag>(cx.listener(|this, _, _, cx| this.graphics_finish(cx)))
+            .on_drop::<tree::AssetDrag>(
+                cx.listener(|this, drag: &tree::AssetDrag, _, cx| this.drop_assets(drag, cx)),
+            )
             .on_mouse_up(
                 gpui::MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.graphics_finish(cx)),

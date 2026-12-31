@@ -80,6 +80,17 @@ pub(crate) fn tree_drop_marker(depths: &[usize], target: usize, mode: DropMode) 
     }
 }
 
+/// The frame around a row that takes the dragged items in.
+pub(crate) fn tree_drop_frame(cx: &App) -> AnyElement {
+    div()
+        .debug_selector(|| "tree-drop-folder".into())
+        .absolute()
+        .inset_0()
+        .border_2()
+        .border_color(cx.theme().colors.accent)
+        .into_any_element()
+}
+
 impl TreeDropMarker {
     /// The marks over one row. `base` is where a line at the root starts, `step` the indentation of one level.
     pub(crate) fn render(
@@ -90,15 +101,7 @@ impl TreeDropMarker {
         cx: &App,
     ) -> impl Iterator<Item = AnyElement> {
         let theme = *cx.theme();
-        let frame = (self.folder == Some(row)).then(|| {
-            div()
-                .debug_selector(|| "tree-drop-folder".into())
-                .absolute()
-                .inset_0()
-                .border_2()
-                .border_color(theme.colors.accent)
-                .into_any_element()
-        });
+        let frame = (self.folder == Some(row)).then(|| tree_drop_frame(cx));
         let line = (self.line_row == row).then(|| {
             div()
                 .debug_selector(|| "tree-drop-line".into())

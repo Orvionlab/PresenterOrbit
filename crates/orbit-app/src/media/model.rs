@@ -28,6 +28,10 @@ pub fn selection<'a>(
         .flatten()
         .filter_map(Value::as_str)
         .collect();
+    // Duplicates share an asset file; a library with an order shows only the ones that order names.
+    let order = library.and_then(|library| library[orbit_host::media_order_key(audio)].as_array());
+    let named: Option<HashSet<&str>> =
+        order.map(|order| order.iter().filter_map(Value::as_str).collect());
     let mut items: Vec<_> = media
         .iter()
         .filter(|item| {
@@ -41,30 +45,21 @@ pub fn selection<'a>(
                 && if id.is_empty() {
                     text(item, "libraryId").is_empty()
                 } else {
-                    text(item, "libraryId") == id || files.contains(text(item, "assetFile"))
+                    text(item, "libraryId") == id
+                        || files.contains(text(item, "assetFile"))
+                            && named
+                                .as_ref()
+                                .is_none_or(|named| named.contains(text(item, "id")))
                 }
         })
         .collect();
-    if let Some(library) = library {
-        let key = if audio && library["type"] == "playlist" {
-            "itemFiles"
-        } else if !audio {
-            "graphicsOrder"
-        } else {
-            return items;
-        };
-        if let Some(order) = library[key].as_array() {
-            sort_by_order(&mut items, order, |item| {
-                text(
-                    item,
-                    if key == "itemFiles" {
-                        "assetFile"
-                    } else {
-                        "id"
-                    },
-                )
-            });
-        }
+    if let Some(order) = order {
+        sort_by_order(&mut items, order, |item| text(item, "id"));
+    } else if let Some(files) = library
+        .filter(|library| audio && library["type"] == "playlist")
+        .and_then(|library| library["itemFiles"].as_array())
+    {
+        sort_by_order(&mut items, files, |item| text(item, "assetFile"));
     }
     items
 }
@@ -366,11 +361,9 @@ pub fn reorder_media(
             }
         }
     } else if let Some(library) = libraries.iter_mut().find(|item| item["id"] == library) {
-        let key = if audio { "itemFiles" } else { "graphicsOrder" };
-        let field = if audio { "assetFile" } else { "id" };
-        library[key] = json!(items
+        library[orbit_host::media_order_key(audio)] = json!(items
             .iter()
-            .map(|item| item[field].as_str())
+            .map(|item| item["id"].as_str())
             .collect::<Option<Vec<_>>>()?);
     }
     Some((media, libraries))

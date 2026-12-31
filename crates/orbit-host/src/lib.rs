@@ -187,6 +187,7 @@ mod remote_controls;
 mod remote_cues;
 mod remote_definitions;
 mod remote_media;
+pub use remote_media::media_order_key;
 mod remote_playback_commands;
 mod remote_timeline_commands;
 mod rss;

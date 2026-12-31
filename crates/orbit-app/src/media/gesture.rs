@@ -8,7 +8,7 @@ const LONG_PRESS: Duration = Duration::from_millis(450);
 pub(super) struct GraphicsPress {
     id: String,
     pub ids: Arc<[String]>,
-    library: String,
+    pub library: String,
     pub audio: bool,
     workspace: String,
     started: Instant,
