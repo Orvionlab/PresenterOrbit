@@ -93,24 +93,7 @@ impl InputPreview {
         let (device, channels) =
             main_audio_target(inspector).ok_or("Choose an Inspector audio output.")?;
         let sink = open_main_audio_sink(&device, channels)?;
-        let capture_channels = self.capture.bus_channels;
-        let source_channels = capture_channels.max(2);
-        self.capture
-            .shared
-            .samples
-            .lock()
-            .map_err(|_| "Audio input buffer is unavailable.")?
-            .clear();
-        let source = InputSource {
-            shared: self.capture.shared.clone(),
-            reserve: (self.config.delay_ms + self.config.latency_ms) as usize
-                * 48
-                * capture_channels,
-            channels: source_channels,
-            capture_channels,
-            frame: vec![0.0; source_channels * 256],
-            cursor: source_channels * 256,
-        };
+        let source = InputSource::new(&self.capture, self.config.delay_ms + self.config.latency_ms);
         let player = Player::connect_new(sink.mixer());
         player.set_volume(gain_from_settings(inspector));
         player.append(RoutedSource::new(source, audio_routing(inspector)));

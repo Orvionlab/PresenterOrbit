@@ -161,24 +161,10 @@ impl Inputs {
                     let sink = sink.ok_or("Audio input output device is unavailable.")?;
                     let player = Player::connect_new(sink.mixer());
                     player.set_volume(main_gain * track.gain.at(now));
-                    track
-                        .capture
-                        .shared
-                        .samples
-                        .lock()
-                        .map_err(|_| "Audio input buffer is unavailable.")?
-                        .clear();
-                    let source = InputSource {
-                        shared: track.capture.shared.clone(),
-                        reserve: (track.config.delay_ms + track.config.latency_ms + main_delay_ms)
-                            as usize
-                            * 48
-                            * track.capture.bus_channels,
-                        channels: track.capture.bus_channels.max(2),
-                        capture_channels: track.capture.bus_channels,
-                        frame: vec![0.0; 256 * track.capture.bus_channels.max(2)],
-                        cursor: 256 * track.capture.bus_channels.max(2),
-                    };
+                    let source = InputSource::new(
+                        &track.capture,
+                        track.config.delay_ms + track.config.latency_ms + main_delay_ms,
+                    );
                     player.append(
                         RoutedSource::new(source, audio_routing(main))
                             .metered(crate::motion_background::AudioSource::Program),

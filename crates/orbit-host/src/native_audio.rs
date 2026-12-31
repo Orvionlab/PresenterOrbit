@@ -2051,9 +2051,18 @@ impl AudioRouting {
         self.routes.iter().any(|route| route.solo)
     }
 
-    fn render_frame(&self, input_frame: &[f32], sample_rate: f32, frame_position: u64) -> Vec<f32> {
+    /// Appends one routed frame to `output`, so the audio callback can reuse its buffer.
+    fn render_frame(
+        &self,
+        input_frame: &[f32],
+        sample_rate: f32,
+        frame_position: u64,
+        output: &mut Vec<f32>,
+    ) {
         let has_solo = self.has_solo();
-        let mut output = vec![0.0; self.output_channels as usize];
+        let start = output.len();
+        output.resize(start + self.output_channels as usize, 0.0);
+        let output = &mut output[start..];
         for route in &self.routes {
             if route.mute || (has_solo && !route.solo) {
                 continue;
@@ -2089,7 +2098,6 @@ impl AudioRouting {
                 *sample += tone_sample(index, sample_rate, frame_position);
             }
         }
-        output
     }
 }
 
@@ -2310,11 +2318,12 @@ pub(crate) fn route_interleaved_audio(
     let mut output =
         Vec::with_capacity(samples.len() / input_channels * routing.output_channels as usize);
     for (offset, frame) in samples.chunks_exact(input_channels).enumerate() {
-        output.extend(routing.render_frame(
+        routing.render_frame(
             frame,
             sample_rate as f32,
             starting_frame.saturating_add(offset as u64),
-        ));
+            &mut output,
+        );
     }
     Ok((routing.output_channels, output))
 }
@@ -2831,16 +2840,16 @@ where
 /// Applies a per-asset route to decoded NDI blocks that have not been routed yet.
 fn apply_asset_routing(blocks: &mut VecDeque<NativePcmBlock>, routing: &AudioRouting, gain: f32) {
     for block in blocks.iter_mut().filter(|block| !block.asset_routed) {
-        block.samples = block
-            .samples
-            .chunks_exact(block.channels)
-            .flat_map(|frame| {
-                routing
-                    .render_frame(frame, block.sample_rate as f32, 0)
-                    .into_iter()
-                    .map(|sample| sample * gain)
-            })
-            .collect();
+        let mut routed = Vec::with_capacity(
+            block.samples.len() / block.channels * routing.output_channels as usize,
+        );
+        for frame in block.samples.chunks_exact(block.channels) {
+            routing.render_frame(frame, block.sample_rate as f32, 0, &mut routed);
+        }
+        for sample in &mut routed {
+            *sample *= gain;
+        }
+        block.samples = routed;
         block.channels = routing.output_channels as usize;
         block.asset_routed = true;
     }
@@ -3253,6 +3262,7 @@ where
     input: I,
     routing: AudioRouting,
     input_channels: usize,
+    input_frame: Vec<f32>,
     frame: Vec<f32>,
     next_output_channel: usize,
     frame_position: u64,
@@ -3269,6 +3279,7 @@ where
             input,
             routing,
             input_channels,
+            input_frame: Vec::with_capacity(input_channels),
             frame: Vec::new(),
             next_output_channel: 0,
             frame_position: 0,
@@ -3290,21 +3301,23 @@ where
         if self.input_channels == 0 {
             return false;
         }
-        let mut input_frame = Vec::with_capacity(self.input_channels);
+        self.input_frame.clear();
         for _ in 0..self.input_channels {
             match self.input.next() {
-                Some(sample) => input_frame.push(sample),
-                None if input_frame.is_empty() => return false,
-                None => input_frame.push(0.0),
+                Some(sample) => self.input_frame.push(sample),
+                None if self.input_frame.is_empty() => return false,
+                None => self.input_frame.push(0.0),
             }
         }
 
         let frame_position = self.frame_position;
         self.frame_position = self.frame_position.saturating_add(1);
-        self.frame = self.routing.render_frame(
-            &input_frame,
+        self.frame.clear();
+        self.routing.render_frame(
+            &self.input_frame,
             self.input.sample_rate().get() as f32,
             frame_position,
+            &mut self.frame,
         );
         if let Some(tap) = &mut self.tap {
             tap.push(&self.frame);

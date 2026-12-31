@@ -11,14 +11,13 @@ use std::sync::{
 
 pub(super) struct Shared {
     input_id: Option<String>,
-    pub samples: Mutex<VecDeque<f32>>,
+    samples: SampleRing,
     pub error: Mutex<Option<String>>,
     pub running: AtomicBool,
     pub peak: AtomicU32,
     pub channel_peaks: [AtomicU32; MAX_AUDIO_SOURCE_CHANNELS],
     pub ndi_mode: AtomicU64,
     stop: AtomicBool,
-    capacity: usize,
 }
 
 pub(super) struct Capture {
@@ -45,19 +44,18 @@ impl Capture {
         }
         let routing = config.routing_plan();
         let bus_channels = routing.bus_channels;
-        let capacity = (config.delay_ms + config.latency_ms + main_delay_ms + 500) as usize
-            * 48
-            * bus_channels;
+        let ring_frames = ((config.delay_ms + config.latency_ms + main_delay_ms) as usize
+            + SLACK_MS)
+            * FRAMES_PER_MS;
         let shared = Arc::new(Shared {
             input_id,
-            samples: Mutex::new(VecDeque::with_capacity(capacity)),
+            samples: SampleRing::new(ring_frames, bus_channels),
             error: Mutex::new(None),
             running: AtomicBool::new(false),
             peak: AtomicU32::new(0),
             channel_peaks: std::array::from_fn(|_| AtomicU32::new(0)),
             ndi_mode: AtomicU64::new(1),
             stop: AtomicBool::new(false),
-            capacity,
         });
         let (writer, ndi) = PcmTap::new_input(bus_channels, 48_000);
         let worker = shared.clone();
@@ -93,9 +91,6 @@ impl Capture {
                         }
                     }
                     worker.peak.store(0, Ordering::Relaxed);
-                    if let Ok(mut samples) = worker.samples.lock() {
-                        samples.clear();
-                    }
                     if !worker.stop.load(Ordering::Acquire) {
                         std::thread::sleep(Duration::from_millis(500));
                     }
@@ -166,7 +161,6 @@ fn run_ndi(
         })();
         shared.running.store(false, Ordering::Release);
         shared.peak.store(0, Ordering::Relaxed);
-        shared.samples.lock().unwrap().clear();
         processor.writer.reset(Duration::ZERO);
         processor.phase = 0;
         if let Err(error) = result {
@@ -374,8 +368,8 @@ impl Processor {
         }
         let gain = 10.0f32.powf(self.config.level_db / 20.0);
         let channels = self.routing.bus_channels;
-        let mut queue = self.shared.samples.try_lock().ok();
-        let capacity = self.shared.capacity;
+        let ring = &self.shared.samples;
+        let mut written = ring.written.load(Ordering::Relaxed);
         let mut peak = 0.0f32;
         for frame in frames {
             self.phase += 48_000;
@@ -384,7 +378,7 @@ impl Processor {
                 if let Some(tap) = &mut self.spectrum {
                     tap.push(&frame[..channels]);
                 }
-                for sample in frame.iter().take(channels) {
+                for (channel, sample) in frame.iter().take(channels).enumerate() {
                     let sample = if sample.is_finite() {
                         *sample * gain
                     } else {
@@ -398,54 +392,157 @@ impl Processor {
                             self.writer.push(sample);
                         }
                     }
-                    if let Some(queue) = queue.as_mut() {
-                        if queue.len() >= capacity {
-                            queue.pop_front();
-                        }
-                        queue.push_back(sample);
-                    }
+                    ring.slot(written, channel)
+                        .store(sample.to_bits(), Ordering::Relaxed);
                 }
+                written += 1;
                 if let Some(clock) = clock.as_mut() {
                     clock.frames += 1;
                 }
             }
         }
+        ring.written.store(written, Ordering::Release);
         self.shared.peak.store(peak.to_bits(), Ordering::Relaxed);
     }
 }
 
+/// One capture thread writes and every player keeps its own read position, so neither side ever waits. The
+/// oldest frames are overwritten; `InputSource` jumps ahead before it could read those.
+pub(super) struct SampleRing {
+    slots: Box<[AtomicU32]>,
+    channels: usize,
+    frames: usize,
+    written: AtomicU64,
+}
+
+impl SampleRing {
+    fn new(frames: usize, channels: usize) -> Self {
+        Self {
+            slots: (0..frames * channels).map(|_| AtomicU32::new(0)).collect(),
+            channels,
+            frames,
+            written: AtomicU64::new(0),
+        }
+    }
+
+    fn slot(&self, frame: u64, channel: usize) -> &AtomicU32 {
+        &self.slots[(frame % self.frames as u64) as usize * self.channels + channel]
+    }
+
+    fn get(&self, frame: u64, channel: usize) -> f32 {
+        f32::from_bits(self.slot(frame, channel).load(Ordering::Relaxed))
+    }
+}
+
+const FRAMES_PER_MS: usize = 48;
+/// How far the ring reaches beyond the configured delay and latency.
+const SLACK_MS: usize = 500;
+const BLOCK_FRAMES: usize = 256;
+/// About one second, long enough to average out the bursts of both devices.
+const DRIFT_WINDOW_BLOCKS: u32 = 188;
+const DRIFT_TOLERANCE_FRAMES: i64 = 48;
+
 pub(super) struct InputSource {
-    pub shared: Arc<Shared>,
-    pub reserve: usize,
-    pub channels: usize,
-    pub capture_channels: usize,
-    pub frame: Vec<f32>,
-    pub cursor: usize,
+    shared: Arc<Shared>,
+    channels: usize,
+    /// The number of buffered frames to hold on average.
+    target: usize,
+    max_target: usize,
+    position: u64,
+    playing: bool,
+    level_sum: u64,
+    level_blocks: u32,
+    /// Frames still to skip (positive) or repeat (negative) to follow the capture clock.
+    drift: i64,
+    frame: Vec<f32>,
+    cursor: usize,
+}
+
+impl InputSource {
+    /// Starts at the newest captured sample and holds back `reserve_ms` of audio.
+    pub fn new(capture: &Capture, reserve_ms: u32) -> Self {
+        let channels = capture.bus_channels.max(2);
+        let target = reserve_ms as usize * FRAMES_PER_MS + BLOCK_FRAMES;
+        Self {
+            position: capture.shared.samples.written.load(Ordering::Acquire),
+            shared: capture.shared.clone(),
+            channels,
+            target,
+            max_target: target + 200 * FRAMES_PER_MS,
+            playing: false,
+            level_sum: 0,
+            level_blocks: 0,
+            drift: 0,
+            frame: vec![0.0; BLOCK_FRAMES * channels],
+            cursor: BLOCK_FRAMES * channels,
+        }
+    }
+
+    fn rebuffer(&mut self) {
+        self.playing = false;
+        self.level_sum = 0;
+        self.level_blocks = 0;
+        self.drift = 0;
+    }
+
+    fn fill(&mut self) {
+        self.frame.fill(0.0);
+        let shared = self.shared.clone();
+        let ring = &shared.samples;
+        let written = ring.written.load(Ordering::Acquire);
+        if !shared.running.load(Ordering::Acquire) {
+            self.position = written;
+            self.rebuffer();
+            return;
+        }
+        let mut level = written.saturating_sub(self.position) as usize;
+        if level > ring.frames - 100 * FRAMES_PER_MS {
+            self.position = written - self.target as u64;
+            level = self.target;
+            self.rebuffer();
+        }
+        if !self.playing {
+            if level < self.target {
+                return;
+            }
+            self.playing = true;
+        } else if level <= BLOCK_FRAMES {
+            // The devices deliver in larger bursts than the buffer covers, so hold more from here on.
+            self.target = (self.target + BLOCK_FRAMES).min(self.max_target);
+            self.rebuffer();
+            return;
+        }
+        self.level_sum += level as u64;
+        self.level_blocks += 1;
+        if self.level_blocks == DRIFT_WINDOW_BLOCKS {
+            let error =
+                (self.level_sum / u64::from(DRIFT_WINDOW_BLOCKS)) as i64 - self.target as i64;
+            self.drift = error - error.clamp(-DRIFT_TOLERANCE_FRAMES, DRIFT_TOLERANCE_FRAMES);
+            self.level_sum = 0;
+            self.level_blocks = 0;
+        }
+        // Sliding over to the neighbouring frame within a block corrects one frame without a click.
+        let step = self.drift.signum();
+        self.drift -= step;
+        for (index, frame) in self.frame.chunks_exact_mut(self.channels).enumerate() {
+            let at = self.position + index as u64;
+            for (channel, sample) in frame.iter_mut().take(ring.channels).enumerate() {
+                *sample = ring.get(at, channel);
+                if step != 0 {
+                    let next = ring.get(at.saturating_add_signed(step), channel);
+                    *sample += (next - *sample) * (index + 1) as f32 / BLOCK_FRAMES as f32;
+                }
+            }
+        }
+        self.position = (self.position + BLOCK_FRAMES as u64).saturating_add_signed(step);
+    }
 }
 
 impl Iterator for InputSource {
     type Item = f32;
     fn next(&mut self) -> Option<f32> {
-        if !self.shared.running.load(Ordering::Acquire) {
-            self.cursor = self.frame.len();
-            return Some(0.0);
-        }
         if self.cursor == self.frame.len() {
-            self.frame.fill(0.0);
-            let frames = self.frame.len() / self.channels;
-            let required = frames * self.capture_channels;
-            if let Ok(mut queue) = self.shared.samples.try_lock() {
-                if self.shared.running.load(Ordering::Acquire)
-                    && queue.len() >= self.reserve + required
-                {
-                    for frame in 0..frames {
-                        for channel in 0..self.capture_channels {
-                            self.frame[frame * self.channels + channel] =
-                                queue.pop_front().unwrap();
-                        }
-                    }
-                }
-            }
+            self.fill();
             self.cursor = 0;
         }
         let sample = self.frame[self.cursor];
