@@ -14,7 +14,7 @@ The system is `crates/orbit-ui` (theme, metrics, primitives, icons, translations
 
 ## Tokens
 
-`Theme::resolve(settings, system)` builds `Colors` and `Metrics` from the theme (dark, light, red, system), the accent, the density, and the text scale. Spacing and control sizes scale with density; font sizes scale with text scale. `Metrics::new` is the only place that multiplies by a scale; views read the fields. The focused operator E2E suite exercises the theme, density, and device-scale combinations used by the main workspace.
+`Theme::resolve(settings, system)` builds `Colors` and `Metrics` from the theme (dark, light, red, system), the accent, the density, and the text scale. Spacing and control sizes scale with density; font sizes scale with text scale. `Metrics::new` is the only place that multiplies by a scale; views read the fields. The end-to-end workflows run in the dark theme at default density only. Check other themes, densities, and text scales by hand with `--showcase` or in Settings.
 
 | Purpose | `Metrics` fields (base size in logical px) |
 | --- | --- |

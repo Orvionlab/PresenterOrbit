@@ -12,7 +12,7 @@ On a slide change, each live compositor can keep the previous slide and backdrop
 
 Playback identifies a new selection separately from metadata clock revisions, seeks and shuttle changes. An intentionally delayed selection retains its preparation until playback starts. Retaking a video restarts its decoder even when the clock revision matches the previous selection. Source modification time and length are checked before using cached pixels; changed files cannot reuse stale prepared data.
 
-`prepareMedia` validates requests and queues work. `getMediaPreparationStatus` reports readiness, errors, budget usage and cache hits for diagnostics and the complete media E2E workflow. Both calls are read-only with respect to workspace storage and are allowed in the output process.
+`prepareMedia` validates requests and queues work. `getMediaPreparationStatus` reports readiness, errors, budget usage and cache hits for diagnostics. Both calls are read-only with respect to workspace storage and are allowed in the output process.
 
 Metadata probing shares a process-local LRU of 128 file-stamped results across preparation, inspectors and audio playback. The orbit-video library reads metadata in process, and a prepared video is not read again when audio establishes its duration. File size or modification changes invalidate the entry, including cached probe errors. `getMediaPreparationStatus` includes `metadataLoads` and `metadataHits` to verify reuse. No cache mutex is held while probing.
 

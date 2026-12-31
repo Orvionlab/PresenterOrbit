@@ -1,13 +1,12 @@
 # Workspace state design
 
-Status: phases 1 and 2 implemented on 2026-12-16 (`crates/orbit-app/src/state/workspace.rs`); later
-phases are proposals. The implementation differs from the plan below:
+Status on 2026-12-31: phases 1 and 2 are implemented (`crates/orbit-app/src/state/workspace.rs`), phase 3
+is partly implemented, and later phases are proposals. The implementation differs from the plan below:
 
-- Phase 2 keeps the full host responses. `Snapshot::parse` compares each key with the last adopted
-  workspace on the background thread and reuses equal keys with their version, so only changed keys
-  are copied and marked as changed. Media saves apply their own answer instead of reading the
-  workspace again. Host responses with only the changed keys are still open; they cost lane time,
-  not UI time, and phase 3 replaces them.
+- `Snapshot::parse` compares each key with the last adopted workspace on the background thread and
+  reuses equal keys with their version, so only changed keys are copied and marked as changed. Media
+  saves apply their own answer instead of reading the workspace again. Most mutations answer with the
+  changed keys only; phase 3 lists the calls that still answer with the whole workspace.
 - `Workspace::revision()` is a fingerprint of the key versions, so an answer equal to what is shown
   does not rebuild the output scene. The media bin and theme picker compare the versions of their keys.
 - `WorkspaceRead` is a marker over `Index<&str>`, so the helpers kept their `workspace["key"]` bodies.
@@ -406,8 +405,9 @@ green.
   workspace: imports, remote MCP and the output-process scene. Phase 1 must list
   them and give them an explicit `to_value()` that is clearly expensive, not an
   implicit conversion.
-- **E2E coverage.** The five workflows already save, reorder and delete media,
-  edit screens and timers. They cover phases 1–3 without new workflows.
+- **E2E coverage.** The five workflows rename a presentation, add slides, import
+  media, copy a workspace and present live. They do not reorder or delete media
+  or edit screens and timers; check those by hand after changing phases 1–3.
   Collaboration will need its own decision on test scope.
 
 ## Open questions

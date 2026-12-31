@@ -2,7 +2,7 @@
 
 ## Existing path
 
-A workspace stores logical screen configuration in `Configuration/Settings.json`. Looks and stage assignments reference those screen IDs. Output scenes already support a full source canvas, cropped followers, projector homographies, gain, black level, and software edge weights. Display and NDI consumers use the same host compositor. The existing screen settings expose these as separate screen records and long expanded forms.
+A workspace stores logical screen configuration under `screenConfig` in `workspace.sqlite3`. Looks and stage assignments reference those screen IDs. Output scenes already support a full source canvas, cropped followers, projector homographies, gain, black level, and software edge weights. Display and NDI consumers use the same host compositor. The existing screen settings expose these as separate screen records and long expanded forms.
 
 Before this change, ProPresenter workspace decoding retained `arrangement` and `outputScreens`, but only the first device supplied runtime settings. The Workspace exporter wrote masks without output configuration, losing grouped-screen settings when moving through ProPresenter.
 
@@ -36,7 +36,7 @@ Export writes logical screens, device arrangements, calibration, alpha destinati
 
 ## Verification
 
-The GPUI workflow uses temporary workspaces, real host mutations and a real inert output child. It checks immediate edits while storage is held, grouped and mirrored viewports, overlap edits, color, corner pin, fill/key scenes, malformed layout rejection, persistence after reopening and ProPresenter export/import. Native BGRA pixel assertions check attenuation on both overlapping edges. Physical projector alignment, HDR appearance, device timing, and NDI runtime availability remain hardware acceptance checks.
+The five end-to-end workflows do not cover output layouts. After a change, check by hand in a scratch workspace: grouped and mirrored outputs, the overlap of an edge blend, color, corner pin, fill/key, a layout that is still there after reopening, and a ProPresenter export and import. Physical projector alignment, HDR appearance, device timing, and NDI runtime availability need the actual hardware.
 
 ## Destination chooser
 

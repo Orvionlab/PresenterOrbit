@@ -259,9 +259,8 @@ and hierarchy/media-type intent, persists authored metadata and the canonical
 asset index, and reports `changed` so a no-op does not advance the workspace
 revision. Smart-library duplicates persist only their metadata and source path;
 their media rows remain derived by the native scanner and are absent from
-`Media/index.json`, with source-path keyed settings applied after every reload.
-The UI keeps only transient prompts, clipboard/selection state, and a
-no-workspace UI fallback.
+the `media` table, with source-path keyed settings applied after every reload.
+The UI keeps only transient prompts and clipboard/selection state.
 
 Presentation-library rename and reorder commands use the same semantic native
 boundary. Rust applies the ID-relative intent to the revision-accepted
@@ -269,8 +268,7 @@ workspace, returns the canonical workspace, and leaves UI selection state
 alone. A stale revision is reloaded and stable-ID intents are replayed once;
 position-based arrangement/section intents stop on the refreshed canonical
 workspace because replaying an old index could mutate a different occurrence.
-Validation and disk errors are never retried. Library storage-folder collisions are rejected before
-the staged generation can overwrite another library. Create allocates its
+Validation and disk errors are never retried. Create allocates its
 localized title and collision-free ID against that accepted workspace. Bulk
 delete removes the selected libraries, their global presentation items, shared
 library references, and playlist presentation entries in one Rust transaction.
@@ -363,21 +361,18 @@ and unchanged auto-clear values do not advance the workspace revision. The
 native create path preserves the UI's complete default theme-text style,
 while duplicate and paste preserve the authored snapshot title and slide name
 and allocate only new identities. The UI retains only prompts,
-clipboard snapshots, selection, and live-prop cleanup. With no active workspace
-or an older bridge, the existing in-memory/full-save fallback remains
-available; the active host path sends only the semantic intent.
+clipboard snapshots, selection, and live-prop cleanup. Every prop edit goes
+through `mutateProps`.
 
 Mask documents follow the same boundary through `mutateMasks`. Native create
 owns mask and slide identity; native layer insertion owns the final layer ID.
 Document edits carry only the changed title, size, and/or slide fields, and
 Rust validates the stable mask/slide targets plus unique layer IDs before one
 workspace transaction. The UI keeps a per-mask debounce and operation
-lane for editor drafts and response ordering. the persisted
+lane for editor drafts and response ordering. The persisted
 mask collection and its identities remain Rust-owned. Conflict recovery uses a
 non-activating native workspace snapshot, so an old request cannot reactivate a
-workspace after the user switches. Mask filenames are disambiguated
-case-insensitively before disk writes, including titles that sanitize to the
-same filename.
+workspace after the user switches.
 
 All semantic workspace mutation conflict handlers use the same
 `readWorkspaceSnapshot` boundary. `loadWorkspace` is reserved for explicit
@@ -554,7 +549,8 @@ save from overwriting a newer Rust-owned mutation.
    allow-list only when it is not a workspace or settings writer, and record the decision in this guide.
 
 3. Do not add an unstructured settings or workspace dictionary; use typed payloads.
-4. Add malformed-payload, success, and failure tests.
+4. Reject malformed payloads explicitly. Check that rejection by hand and describe the check in the
+   change summary; the [five-workflow policy](e2e-testing.md) does not add a test per method.
 5. Run `npm run verify`; manually test hardware-dependent behavior when applicable.
 
 Video input settings use the UI host's `previewAudioInput` command for live input
