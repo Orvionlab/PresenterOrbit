@@ -980,6 +980,16 @@ fn save_settings_locked(
     settings: Value,
     expected_revision: Option<u64>,
 ) -> Result<Value, String> {
+    save_settings_with_commit_locked(app, state, settings, expected_revision, || {})
+}
+
+fn save_settings_with_commit_locked(
+    app: &Host,
+    state: &AppState,
+    settings: Value,
+    expected_revision: Option<u64>,
+    on_commit: impl FnOnce(),
+) -> Result<Value, String> {
     if !settings.is_object() {
         return Err("Settings must be an object.".to_string());
     }
@@ -1013,6 +1023,8 @@ fn save_settings_locked(
             .map_err(|rollback| format!("Could not save settings: {error}; could not restore desktop preferences: {rollback}"))?;
         return Err(error);
     }
+    // Runtime updates and notifications can still fail after the file is replaced.
+    on_commit();
     merged["settingsRevision"] = json!(settings_revision.advance());
     general_settings_options::set(&merged["generalSettings"]);
     drop(settings_revision);
@@ -2589,6 +2601,7 @@ fn select_orbit_workspace_folder(app: &Host, state: &AppState) -> Result<Value, 
         state,
         workspace::workspace_path(&folder),
         None,
+        || {},
         |registry, path| {
             workspace_registry::register(registry, path, &workspace_folder_name(Path::new(path)));
             Ok(())
@@ -10094,15 +10107,16 @@ fn create_orbit_workspace(app: &Host, state: &AppState, name: String) -> Result<
     let name = workspace_registry::validate_name(&name)?;
     let id = uuid::Uuid::new_v4();
     let folder = reserve_managed_workspace(app, id)?;
+    let mut registered = false;
     let result = activate_orbit_workspace(
         app,
         state,
         workspace::workspace_path(&folder),
         Some(id),
+        || registered = true,
         |registry, path| workspace_registry::add(registry, &name, path),
     );
-    if result.is_err() {
-        // The folder was created by this call and is only populated by ensure_workspace.
+    if result.is_err() && !registered {
         let _ = fs::remove_dir_all(&folder);
     }
     result
@@ -10128,7 +10142,7 @@ fn switch_orbit_workspace(app: &Host, state: &AppState, path: String) -> Result<
     if !path.is_file() {
         return Err("Workspace no longer exists on disk.".to_string());
     }
-    activate_orbit_workspace(app, state, path, None, |_, _| Ok(()))
+    activate_orbit_workspace(app, state, path, None, || {}, |_, _| Ok(()))
 }
 
 fn rename_orbit_workspace(
@@ -10247,6 +10261,7 @@ fn activate_orbit_workspace(
     state: &AppState,
     path: PathBuf,
     create_id: Option<uuid::Uuid>,
+    on_commit: impl FnOnce(),
     update_registry: impl FnOnce(&mut Vec<workspace_registry::Entry>, &str) -> Result<(), String>,
 ) -> Result<Value, String> {
     let _settings_operation = state
@@ -10271,11 +10286,12 @@ fn activate_orbit_workspace(
     let effective_screen_config = effective_workspace_screens(&workspace, &settings);
     capture_commands::stop_capture(state)?;
     native_ticker::clear()?;
-    let saved_settings = save_settings_locked(
+    let saved_settings = save_settings_with_commit_locked(
         app,
         state,
         json!({ "presenterOrbitWorkspacePath": path, "presenterOrbitWorkspaces": registry }),
         None,
+        on_commit,
     )?;
     {
         let mut active = state

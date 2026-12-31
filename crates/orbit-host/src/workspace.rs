@@ -6198,14 +6198,23 @@ fn validate_content_runs(slide: &Value) -> Result<(), String> {
             .ok_or_else(|| "Slide content run style must be an object.".to_string())?;
         for (key, value) in style {
             let valid = match key.as_str() {
-                "bold" | "italic" | "underline" | "strikethrough" => value.is_boolean(),
-                "textColor" => value.as_str().is_some_and(|color| {
-                    color.len() == 7
+                "bold" | "italic" | "underline" | "strikethrough" | "strokeEnabled" => {
+                    value.is_boolean()
+                }
+                "textColor" | "strokeColor" => value.as_str().is_some_and(|color| {
+                    matches!(color.len(), 7 | 9)
                         && color.starts_with('#')
                         && color[1..].chars().all(|digit| digit.is_ascii_hexdigit())
                 }),
                 "fontFamily" => value.as_str().is_some_and(|family| !family.is_empty()),
-                "fontSize" => value
+                "letterSpacing" => value
+                    .as_f64()
+                    .is_some_and(|v| (-1000.0..=1000.0).contains(&v)),
+                "capitalization" => {
+                    matches!(value.as_str(), Some("None" | "All Caps" | "Small Caps"))
+                }
+                "superscript" => matches!(value.as_i64(), Some(-1..=1)),
+                "fontSize" | "strokeWidth" => value
                     .as_f64()
                     .is_some_and(|size| size.is_finite() && size > 0.0),
                 _ => false,

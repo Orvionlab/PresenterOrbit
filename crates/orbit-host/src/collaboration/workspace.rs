@@ -419,6 +419,7 @@ impl Peer {
         let id = Uuid::new_v4();
         let folder = crate::reserve_managed_workspace(&self.app, id)?;
         let path = workspace::workspace_path(&folder);
+        let mut registered = false;
         let result = (|| -> Result<Value> {
             workspace::ensure_workspace_with_id(&path, id)?;
             shared::install(
@@ -437,6 +438,7 @@ impl Peer {
                 state,
                 path.clone(),
                 None,
+                || registered = true,
                 |registry, path| {
                     let mut display = name.clone();
                     let mut n = 2;
@@ -451,7 +453,10 @@ impl Peer {
                 },
             )?)
         })();
-        if result.is_err() && lock_workspace_io(state)?.require_active(&path).is_err() {
+        if result.is_err()
+            && !registered
+            && lock_workspace_io(state)?.require_active(&path).is_err()
+        {
             fs::remove_dir_all(&folder)?;
         }
         let activated = result?;

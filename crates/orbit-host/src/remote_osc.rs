@@ -1,6 +1,6 @@
 //! OSC trigger input over UDP. Each press is emitted as `osc-message`; the UI resolves its trigger binding.
 
-use crate::{diagnostics::LogLevel, record_diagnostic, Host};
+use crate::{diagnostics::LogLevel, record_diagnostic, trigger_bindings::valid_osc_address, Host};
 use serde_json::json;
 use std::{
     io::ErrorKind,
@@ -122,6 +122,9 @@ fn listen(socket: &UdpSocket, app: &Host, stop: &AtomicBool) {
 /// release of a button.
 /// shortcut: bundle time tags are ignored and run at once, schedule them if a sender relies on future times.
 fn read_packet(packet: &[u8], depth: usize, messages: &mut Vec<(String, bool)>) -> Option<()> {
+    if !packet.len().is_multiple_of(4) {
+        return None;
+    }
     if let Some(elements) = packet.strip_prefix(b"#bundle\0") {
         if depth == MAX_BUNDLE_DEPTH {
             return None;
@@ -136,7 +139,7 @@ fn read_packet(packet: &[u8], depth: usize, messages: &mut Vec<(String, bool)>) 
         return Some(());
     }
     let (address, rest) = padded_string(packet)?;
-    if !address.starts_with('/') {
+    if !valid_osc_address(address) {
         return None;
     }
     // Older senders omit the type tags.
@@ -144,22 +147,63 @@ fn read_packet(packet: &[u8], depth: usize, messages: &mut Vec<(String, bool)>) 
         false
     } else {
         let (tags, arguments) = padded_string(rest)?;
-        match tags.strip_prefix(',')?.chars().next() {
-            Some('i') => i32::from_be_bytes(*arguments.first_chunk()?) == 0,
-            Some('f') => f32::from_be_bytes(*arguments.first_chunk()?) == 0.0,
-            Some('h') => i64::from_be_bytes(*arguments.first_chunk()?) == 0,
-            Some('d') => f64::from_be_bytes(*arguments.first_chunk()?) == 0.0,
-            Some('F') => true,
-            _ => false,
-        }
+        read_arguments(tags.strip_prefix(',')?, arguments)?
     };
     messages.push((address.to_string(), released));
     Some(())
+}
+
+/// Only the first tag controls release, but every argument must be well formed.
+fn read_arguments(tags: &str, mut rest: &[u8]) -> Option<bool> {
+    let mut arrays = 0_usize;
+    let mut released = false;
+    for (index, tag) in tags.bytes().enumerate() {
+        if index == 0 {
+            released = match tag {
+                b'i' => i32::from_be_bytes(*rest.first_chunk()?) == 0,
+                b'f' => f32::from_be_bytes(*rest.first_chunk()?) == 0.0,
+                b'h' => i64::from_be_bytes(*rest.first_chunk()?) == 0,
+                b'd' => f64::from_be_bytes(*rest.first_chunk()?) == 0.0,
+                b'F' => true,
+                _ => false,
+            };
+        }
+        match tag {
+            b'i' | b'f' | b'r' | b'm' => rest = rest.get(4..)?,
+            b'h' | b'd' | b't' => rest = rest.get(8..)?,
+            b'c' => {
+                let (character, tail) = rest.split_first_chunk::<4>()?;
+                if u32::from_be_bytes(*character) > 127 {
+                    return None;
+                }
+                rest = tail;
+            }
+            b's' | b'S' => rest = padded_string(rest)?.1,
+            b'b' => {
+                let (size, tail) = rest.split_first_chunk::<4>()?;
+                let length = usize::try_from(i32::from_be_bytes(*size)).ok()?;
+                rest = after_padding(tail, length)?;
+            }
+            b'T' | b'F' | b'N' | b'I' => {}
+            b'[' => arrays += 1,
+            b']' => arrays = arrays.checked_sub(1)?,
+            _ => return None,
+        }
+    }
+    (arrays == 0 && rest.is_empty()).then_some(released)
 }
 
 /// An OSC string ends in a zero byte and is padded to a multiple of four bytes.
 fn padded_string(bytes: &[u8]) -> Option<(&str, &[u8])> {
     let end = bytes.iter().position(|byte| *byte == 0)?;
     let text = std::str::from_utf8(&bytes[..end]).ok()?;
-    Some((text, bytes.get((end / 4 + 1) * 4..)?))
+    Some((text, after_padding(bytes, end + 1)?))
+}
+
+fn after_padding(bytes: &[u8], length: usize) -> Option<&[u8]> {
+    let (padded, rest) = bytes.split_at_checked(length.checked_next_multiple_of(4)?)?;
+    padded[length..]
+        .iter()
+        .all(|byte| *byte == 0)
+        .then_some(rest)
 }

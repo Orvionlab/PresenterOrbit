@@ -3173,23 +3173,29 @@ impl ShapeGeometry {
                     ]))
                 }
             }
-            "double-arrow" if layer["shapeSettings"].get("arrowCorner").is_some() => {
-                let points = double_arrow_points(&layer["shapeSettings"]["arrowCorner"])
-                    .map(|points| points.map(|(x, y)| (x as f32, y as f32)).to_vec());
-                Self::Polygon(points.unwrap_or_default())
+            "double-arrow" => {
+                if let Some(corner) = layer
+                    .get("shapeSettings")
+                    .and_then(|s| s.get("arrowCorner"))
+                {
+                    let points = double_arrow_points(corner)
+                        .map(|points| points.map(|(x, y)| (x as f32, y as f32)).to_vec());
+                    Self::Polygon(points.unwrap_or_default())
+                } else {
+                    Self::Polygon(normalized_polygon(&[
+                        (0.0, 50.0),
+                        (28.0, 15.0),
+                        (28.0, 35.0),
+                        (72.0, 35.0),
+                        (72.0, 15.0),
+                        (100.0, 50.0),
+                        (72.0, 85.0),
+                        (72.0, 65.0),
+                        (28.0, 65.0),
+                        (28.0, 85.0),
+                    ]))
+                }
             }
-            "double-arrow" => Self::Polygon(normalized_polygon(&[
-                (0.0, 50.0),
-                (28.0, 15.0),
-                (28.0, 35.0),
-                (72.0, 35.0),
-                (72.0, 15.0),
-                (100.0, 50.0),
-                (72.0, 85.0),
-                (72.0, 65.0),
-                (28.0, 65.0),
-                (28.0, 85.0),
-            ])),
             _ => Self::Rectangle,
         }
     }

@@ -2251,7 +2251,8 @@ impl NativeRenderRuntime {
         let gradient_bounds =
             text_gradient_layout_bounds(&blocks, vertical_offset, box_width, box_height);
 
-        let default_color = Color::rgba(bgra[2], bgra[1], bgra[0], bgra[3]);
+        // Masks store coverage. The paint pass applies text opacity to every fill.
+        let default_color = Color::rgb(bgra[2], bgra[1], bgra[0]);
         let mut masks = TextMasks::new(
             box_width.saturating_mul(box_height),
             runs.iter().any(|run| run.color.is_some())
@@ -2319,7 +2320,8 @@ impl NativeRenderRuntime {
             },
             |key, x, y, width, height, color, opacity, source| {
                 let alpha = (color.a() as f32 * opacity).round() as u8;
-                let run_color = (color != default_color).then_some(color);
+                let rgb = Color::rgb(color.r(), color.g(), color.b());
+                let run_color = (rgb != default_color).then_some(rgb);
                 let y = y as isize + vertical_offset;
                 for row in y.max(0)..(y + height as isize).min(box_height as isize) {
                     for column in
@@ -2342,12 +2344,7 @@ impl NativeRenderRuntime {
                                 run_color,
                             );
                         } else {
-                            masks.put(
-                                row as usize * box_width + column as usize,
-                                alpha,
-                                run_color,
-                                bgra[3],
-                            );
+                            masks.put(row as usize * box_width + column as usize, alpha, run_color);
                         }
                     }
                 }
@@ -2375,7 +2372,7 @@ impl NativeRenderRuntime {
                         .or_default()
                         .put(x as i32, y as i32, alpha, color);
                 } else {
-                    masks.put(y * box_width + x, alpha, color, bgra[3]);
+                    masks.put(y * box_width + x, alpha, color);
                 }
             },
         );
@@ -2386,7 +2383,6 @@ impl NativeRenderRuntime {
                 animation,
                 (box_width, box_height),
                 font_size,
-                bgra[3],
             );
         }
         Some(TextCoverage {
@@ -3271,7 +3267,6 @@ fn apply_glyph_animation(
     animation: TextAnimation,
     (width, height): (usize, usize),
     font_size: f32,
-    base_alpha: u8,
 ) {
     let mut groups: Vec<_> = groups
         .into_iter()
@@ -3300,7 +3295,7 @@ fn apply_glyph_animation(
             && frame.mask.is_none()
         {
             for (x, y, alpha, color) in group.pixels {
-                masks.put(y as usize * width + x as usize, alpha, color, base_alpha);
+                masks.put(y as usize * width + x as usize, alpha, color);
             }
             continue;
         }
@@ -3311,7 +3306,7 @@ fn apply_glyph_animation(
         let mut local = TextMasks::new(local_width * local_height, masks.fill.is_some());
         for (x, y, alpha, color) in group.pixels {
             let index = (y - top + pad) as usize * local_width + (x - left + pad) as usize;
-            local.put(index, alpha, color, base_alpha);
+            local.put(index, alpha, color);
         }
 
         let center_x = (left + right) as f32 * 0.5;
@@ -3421,9 +3416,7 @@ impl TextMasks {
         }
     }
 
-    /// Marks `alpha` coverage at `index`. `color` is the run color of the glyph, if it has one;
-    /// `base_alpha` is the text box color alpha that run colors share.
-    fn put(&mut self, index: usize, alpha: u8, color: Option<Color>, base_alpha: u8) {
+    fn put(&mut self, index: usize, alpha: u8, color: Option<Color>) {
         self.all[index] = self.all[index].max(alpha);
         let Some(fill) = self.fill.as_mut() else {
             return;
@@ -3433,7 +3426,7 @@ impl TextMasks {
             return;
         };
         let overlay = self.overlay(color);
-        overlay[index] = overlay[index].max((alpha as u16 * base_alpha as u16 / 255) as u8);
+        overlay[index] = overlay[index].max(alpha);
     }
 
     fn overlay(&mut self, color: Color) -> &mut [u8] {
