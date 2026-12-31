@@ -5,6 +5,12 @@ use std::{
     process::Command,
 };
 
+const STILL_SIZE: (u32, u32) = (640, 360);
+/// Effects draw lines, dots and grain in source pixels, so they need a picture like the one on the output.
+const EFFECT_VIDEO_SIZE: (u32, u32) = (1920, 1080);
+/// shortcut: effects on a larger photo look slightly coarser than on the output, raise it if that shows.
+const EFFECT_PHOTO_SIDE: u32 = 3840;
+
 pub fn source(workspace_path: &Path, media_id: &str) -> Result<PathBuf, String> {
     let workspace = crate::workspace::read_workspace(workspace_path)?;
     let item = workspace["media"]
@@ -54,7 +60,7 @@ fn effect_preview_image(
                 .find(|item| item["id"].as_str() == Some(media_id))
         })
         .ok_or("Media asset was not found.")?;
-    let image = source_image(workspace_path, item)?;
+    let image = source_image(workspace_path, item, STILL_SIZE)?;
     let still = image.thumbnail(480, 480).to_rgba8();
     let affected = crate::native_media_effects::apply_chain(&still, &effects, 0.0);
     Ok(affected)
@@ -68,6 +74,10 @@ pub(crate) fn thumbnail_image(
         return Err("Thumbnails require an image or video asset.".into());
     }
     let video = item["type"] == "video";
+    let affected = match item.get("mediaEffects") {
+        Some(chain) => !crate::native_media_effects::resolve_chain(chain)?.is_empty(),
+        None => false,
+    };
     // A captured video thumbnail holds the settings of that moment, so it only stands in for a missing source.
     let stored = item["thumbnailFile"].as_str().filter(|_| {
         item["thumbnailMissing"] != true && !(video && asset_path(workspace_path, item).is_ok())
@@ -86,15 +96,26 @@ pub(crate) fn thumbnail_image(
             .as_ref()
             .clone()
     } else {
-        source_image(workspace_path, item)?
+        let video_size = if affected {
+            EFFECT_VIDEO_SIZE
+        } else {
+            STILL_SIZE
+        };
+        source_image(workspace_path, item, video_size)?
     };
     let picture_size = if video && stored.is_none() && item["mediaCrop"] == true {
         crate::media_metadata::picture_size(&asset_path(workspace_path, item)?)?
     } else {
         (image.width(), image.height())
     };
-    // The integer thumbnail upsampler can truncate fully opaque alpha to 254.
-    let image = image.resize(480, 480, image::imageops::FilterType::Triangle);
+    let affected = affected && !(video && stored.is_some());
+    let side = if affected { EFFECT_PHOTO_SIDE } else { 480 };
+    let image = if affected && image.width().max(image.height()) <= side {
+        image
+    } else {
+        // The integer thumbnail upsampler can truncate fully opaque alpha to 254.
+        image.resize(side, side, image::imageops::FilterType::Triangle)
+    };
     if video && stored.is_some() {
         return crate::native_compositor::asset_thumbnail(
             image,
@@ -105,7 +126,12 @@ pub(crate) fn thumbnail_image(
     crate::native_compositor::asset_thumbnail(image, picture_size, item)
 }
 
-fn source_image(workspace_path: &Path, item: &Value) -> Result<image::DynamicImage, String> {
+/// Only a video is bounded by `video_size`.
+fn source_image(
+    workspace_path: &Path,
+    item: &Value,
+    video_size: (u32, u32),
+) -> Result<image::DynamicImage, String> {
     let path = asset_path(workspace_path, item)?;
     Ok(match item["type"].as_str() {
         Some("image") => crate::native_render::NativeRenderRuntime::new_static_preview()
@@ -115,7 +141,7 @@ fn source_image(workspace_path: &Path, item: &Value) -> Result<image::DynamicIma
             .clone(),
         Some("video") => {
             let seconds = item["thumbnailTimeSeconds"].as_f64().unwrap_or(0.0);
-            extract_image(&path, seconds)?
+            extract_image(&path, seconds, video_size)?
         }
         _ => return Err("Effect previews require an image or video asset.".into()),
     })
@@ -143,7 +169,7 @@ pub(crate) fn asset_path(workspace_path: &Path, item: &Value) -> Result<PathBuf,
 }
 
 pub fn extract(source: &Path, seconds: f64) -> Result<Vec<u8>, String> {
-    encode_png(&extract_image(source, seconds)?)
+    encode_png(&extract_image(source, seconds, STILL_SIZE)?)
 }
 
 fn encode_png(image: &image::DynamicImage) -> Result<Vec<u8>, String> {
@@ -154,8 +180,12 @@ fn encode_png(image: &image::DynamicImage) -> Result<Vec<u8>, String> {
     Ok(png)
 }
 
-/// The frame at `seconds`, at most 640 by 360, decoded in process rather than by an FFmpeg run.
-fn extract_image(source: &Path, seconds: f64) -> Result<image::DynamicImage, String> {
+/// The frame at `seconds`, within `max_size`, decoded in process rather than by an FFmpeg run.
+fn extract_image(
+    source: &Path,
+    seconds: f64,
+    max_size: (u32, u32),
+) -> Result<image::DynamicImage, String> {
     if !seconds.is_finite() || seconds < 0.0 {
         return Err("Thumbnail time must be a finite non-negative number of seconds.".into());
     }
@@ -167,11 +197,13 @@ fn extract_image(source: &Path, seconds: f64) -> Result<image::DynamicImage, Str
         return Err("Thumbnail time must be before the end of the video.".into());
     }
     // The decoder also enlarges; like FFmpeg's "decrease" fit, only a larger video is bounded.
-    let larger = metadata["width"].as_f64().is_none_or(|width| width > 640.)
+    let larger = metadata["width"]
+        .as_f64()
+        .is_none_or(|width| width > f64::from(max_size.0))
         || metadata["height"]
             .as_f64()
-            .is_none_or(|height| height > 360.);
-    let image = crate::native_render::video_still(source, seconds, larger.then_some((640, 360)))?;
+            .is_none_or(|height| height > f64::from(max_size.1));
+    let image = crate::native_render::video_still(source, seconds, larger.then_some(max_size))?;
     if image.width() == 0 || image.height() == 0 {
         return Err("Video thumbnail extraction returned an empty image.".into());
     }
