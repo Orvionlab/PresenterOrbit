@@ -29,7 +29,7 @@ use crate::Host;
 #[path = "remote_pro7_data.rs"]
 mod data;
 #[path = "remote_modern.rs"]
-mod modern;
+pub(super) mod modern;
 #[path = "remote_modern_discovery.rs"]
 mod modern_discovery;
 #[path = "remote_pro7_preview.rs"]
@@ -67,6 +67,13 @@ pub(super) trait Backend: Send + Sync {
     fn command(&self, command: &Value) -> Result<Value, String>;
     /// The clock of the audio or video that plays on the program now.
     fn playback(&self, music: bool) -> Result<Value, String>;
+    fn output_image(
+        &self,
+        _screen: &str,
+        _size: u32,
+    ) -> Result<modern::thumbnail::ThumbnailResponse, String> {
+        Err("Live output previews are unavailable.".into())
+    }
     fn media_metadata(&self, _asset: &Value) -> Result<Value, String> {
         Err("Media item duration metadata is unavailable from its source.".into())
     }
@@ -186,6 +193,43 @@ impl Backend for AppBackend {
             return Err("Nothing is playing on this layer.".into());
         }
         Ok(clock)
+    }
+
+    fn output_image(
+        &self,
+        screen: &str,
+        size: u32,
+    ) -> Result<modern::thumbnail::ThumbnailResponse, String> {
+        let state = self.app.state::<crate::AppState>();
+        // Rendering registers the screen for previews, so an unknown one must not get that far.
+        if !state
+            .output_content
+            .lock()
+            .map_err(|_| "Output state is unavailable.")?
+            .contains_key(screen)
+        {
+            return Err("The screen is unavailable.".into());
+        }
+        // Share the size of the preview in the app, so its decoders and cached frames keep one size.
+        let (width, height) = state
+            .native_preview_request_sizes
+            .lock()
+            .map_err(|_| "Native preview request state is unavailable.")?
+            .get(screen)
+            .copied()
+            .unwrap_or((640, 360));
+        let (frame, _) = self.app.render_output_bgra_frame(
+            screen,
+            width,
+            height,
+            std::time::Duration::ZERO,
+            false,
+        )?;
+        modern::thumbnail::frame_image(
+            Arc::unwrap_or_clone(frame),
+            size.min(width.max(height)),
+            modern::thumbnail::ThumbnailType::Jpeg,
+        )
     }
 
     fn status_generation(&self) -> Option<u64> {

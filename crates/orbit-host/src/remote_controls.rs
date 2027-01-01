@@ -14,7 +14,9 @@ struct CachedWorkspace {
 impl CachedWorkspace {
     fn catalog(&mut self) -> Result<Arc<Value>, String> {
         if self.catalog.is_none() {
-            self.catalog = Some(Arc::new(workspace_catalog(&self.path, &self.document)?));
+            let mut catalog = workspace_catalog(&self.path, &self.document)?;
+            catalog["workspaceRevision"] = json!(self.revision);
+            self.catalog = Some(Arc::new(catalog));
         }
         Ok(self.catalog.as_ref().expect("catalog was built").clone())
     }

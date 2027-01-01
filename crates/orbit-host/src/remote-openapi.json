@@ -477,6 +477,15 @@
     "/api/v1/events": {
       "get": {"tags": ["Orbit API"], "summary": "The same status as a stream of server-sent events", "security": [{"orbit": []}], "responses": {"200": {"description": "A status event for every change", "content": {"text/event-stream": {}}}, "400": {"$ref": "#/components/responses/Error"}, "401": {"description": "The username or password is wrong"}}}
     },
+    "/api/v1/clock": {
+      "get": {"tags": ["Orbit API"], "summary": "Position and duration of the playing video and audio", "security": [{"orbit": []}], "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "401": {"description": "The username or password is wrong"}}}
+    },
+    "/api/v1/image/slide": {
+      "get": {"tags": ["Orbit API"], "summary": "Image of a slide, by the IDs of the status", "security": [{"orbit": []}], "parameters": [{"name": "presentation", "in": "query", "required": true, "schema": {"type": "string"}}, {"name": "slide", "in": "query", "required": true, "schema": {"type": "string"}}, {"name": "size", "in": "query", "description": "Longest side in pixels", "schema": {"type": "integer", "minimum": 1, "maximum": 1920, "default": 400}}], "responses": {"200": {"$ref": "#/components/responses/Image"}, "401": {"description": "The username or password is wrong"}, "404": {"description": "The image is unavailable"}}}
+    },
+    "/api/v1/image/{kind}": {
+      "get": {"tags": ["Orbit API"], "summary": "Image of a media item, prop, stage layout or live output, by the IDs of the status", "security": [{"orbit": []}], "parameters": [{"name": "kind", "in": "path", "required": true, "schema": {"type": "string", "enum": ["output", "media", "props", "stageLayouts"]}}, {"name": "id", "in": "query", "required": true, "schema": {"type": "string"}}, {"name": "size", "in": "query", "description": "Longest side in pixels", "schema": {"type": "integer", "minimum": 1, "maximum": 1920, "default": 400}}], "responses": {"200": {"$ref": "#/components/responses/Image"}, "401": {"description": "The username or password is wrong"}, "404": {"description": "The image is unavailable"}}}
+    },
     "/api/v1/commands/{requestId}": {
       "get": {"tags": ["Orbit API"], "summary": "Result of a queued command", "security": [{"orbit": []}], "parameters": [{"name": "requestId", "in": "path", "required": true, "description": "From the answer to the command", "schema": {"type": "string"}}], "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "401": {"description": "The username or password is wrong"}}}
     },

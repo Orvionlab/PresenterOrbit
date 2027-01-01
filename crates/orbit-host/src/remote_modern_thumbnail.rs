@@ -191,14 +191,99 @@ pub(in super::super) fn slide_image(
     );
     cached_thumbnail(THUMBNAILS.get_or_init(Default::default), key, || {
         let frame = super::super::preview::render(document, general, cue, summary, quality)?;
-        let mut pixels = frame.pixels;
-        for pixel in pixels.as_chunks_mut::<4>().0 {
-            pixel.swap(0, 2);
-        }
-        let rgba = image::RgbaImage::from_raw(frame.width as u32, frame.height as u32, pixels)
-            .ok_or("The preview frame size is invalid.")?;
-        encode_thumbnail(DynamicImage::ImageRgba8(rgba), quality, kind)
+        frame_image(frame, quality, kind)
     })
+}
+
+pub(in super::super) fn frame_image(
+    frame: crate::native_compositor::NativeFrame,
+    quality: u32,
+    kind: ThumbnailType,
+) -> Result<ThumbnailResponse, String> {
+    let mut pixels = frame.pixels;
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    let rgba = image::RgbaImage::from_raw(frame.width as u32, frame.height as u32, pixels)
+        .ok_or("The preview frame size is invalid.")?;
+    encode_thumbnail(DynamicImage::ImageRgba8(rgba), quality, kind)
+}
+
+/// An image for the browser page, named by the IDs of `/api/v1/status`:
+/// `slide?presentation=&slide=`, or `media`, `props`, `stageLayouts` or `output` with `?id=`.
+pub(in super::super::super) fn browser_image(
+    backend: &dyn Backend,
+    target: &str,
+) -> Result<ThumbnailResponse, String> {
+    let (kind, query) = target.split_once('?').unwrap_or((target, ""));
+    let query: HashMap<_, _> = url::form_urlencoded::parse(query.as_bytes()).collect();
+    let required = |name: &str| {
+        query
+            .get(name)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| format!("The {name} parameter is required."))
+    };
+    let size = match query.get("size") {
+        None => DEFAULT_QUALITY,
+        Some(size) => size
+            .parse()
+            .ok()
+            .filter(|size| (1..=MAX_QUALITY).contains(size))
+            .ok_or_else(|| format!("The size must be between 1 and {MAX_QUALITY}."))?,
+    };
+    if kind == "output" {
+        return backend.output_image(required("id")?, size);
+    }
+    let status = backend.catalog()?;
+    match kind {
+        "slide" => {
+            let (presentation, slide) = (required("presentation")?, required("slide")?);
+            let (library, source) = data::array(&status, "libraries")?
+                .iter()
+                .find_map(|library| {
+                    let presentation = library["presentations"]
+                        .as_array()?
+                        .iter()
+                        .find(|entry| entry["id"] == presentation.as_ref())?;
+                    Some((library, presentation))
+                })
+                .ok_or("Presentation is unavailable.")?;
+            let resolved = catalog::resolved_library_presentation(library, source)?;
+            let slide = resolved
+                .slides
+                .iter()
+                .find(|entry| entry["id"] == slide.as_ref())
+                .ok_or("The slide is unavailable in this arrangement.")?;
+            backend.slide_image(
+                data::workspace_path(&status)?,
+                &resolved.cue,
+                slide,
+                size,
+                ThumbnailType::Jpeg,
+            )
+        }
+        "media" | "props" | "stageLayouts" => {
+            let id = required("id")?;
+            let source = (
+                &status["workspacePath"],
+                &status["workspaceRevision"],
+                kind,
+                id,
+            );
+            let key = (
+                Sha256::digest(serde_json::to_vec(&source).map_err(|error| error.to_string())?)
+                    .into(),
+                size,
+                ThumbnailType::Jpeg,
+            );
+            cached_thumbnail(THUMBNAILS.get_or_init(Default::default), key, || {
+                let decoded = image::load_from_memory(&backend.asset_image(kind, id)?)
+                    .map_err(|_| "The native asset preview is invalid.")?;
+                encode_thumbnail(decoded, size, ThumbnailType::Jpeg)
+            })
+        }
+        _ => Err("This kind of image is unavailable.".into()),
+    }
 }
 
 fn parse_target(target: &str, accept: Option<&str>) -> Result<ThumbnailRequest, String> {

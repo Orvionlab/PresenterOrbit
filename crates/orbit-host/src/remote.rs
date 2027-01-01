@@ -1355,15 +1355,7 @@ fn serve_propresenter_http(
         };
         if let Some(image) = remote_pro7::tcp::image(&backend, &request.method, &request.path) {
             return match image {
-                Ok((content_type, bytes)) => {
-                    let head = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\nContent-Type: {content_type}\r\n\r\n",
-                        bytes.len()
-                    );
-                    let _ = stream
-                        .write_all(head.as_bytes())
-                        .and_then(|()| stream.write_all(&bytes));
-                }
+                Ok((content_type, bytes)) => write_image(stream, content_type, &bytes, "no-cache"),
                 Err(error) => {
                     let body = json!({ "error": error });
                     write_same_site_response(stream, 400, &body.to_string(), JSON);
@@ -1471,6 +1463,34 @@ fn handle_connection(
     }
     if method == "GET" && path == "/api/v1/status" {
         write_json_response(&mut stream, 200, &current_status(app, shared));
+        return;
+    }
+    if method == "GET" && (path == "/api/v1/clock" || path.starts_with("/api/v1/image/")) {
+        let backend = remote_pro7::AppBackend {
+            app: app.clone(),
+            shared: Arc::clone(shared),
+            hub: Arc::clone(hub),
+            mcp_session: None,
+        };
+        let Some(target) = path.strip_prefix("/api/v1/image/") else {
+            // A layer that plays nothing has no clock.
+            let clock =
+                |music| remote_pro7::Backend::playback(&backend, music).unwrap_or(Value::Null);
+            let clocks = json!({ "media": clock(false), "audio": clock(true) });
+            write_json_response(&mut stream, 200, &clocks);
+            return;
+        };
+        match remote_pro7::modern::thumbnail::browser_image(&backend, target) {
+            Ok(image) => {
+                let cache = if target.starts_with("output") {
+                    "no-store"
+                } else {
+                    "private, max-age=3600"
+                };
+                write_image(&mut stream, image.content_type, &image.body, cache);
+            }
+            Err(error) => write_json_response(&mut stream, 404, &json!({ "error": error })),
+        }
         return;
     }
     if method == "GET" && path == "/api/v1/events" {
@@ -1943,6 +1963,16 @@ fn write_response(stream: &mut TcpStream, status: u16, body: &str, extra_headers
         body,
         &format!("{CORS_HEADERS}{extra_headers}"),
     );
+}
+
+fn write_image(stream: &mut TcpStream, content_type: &str, bytes: &[u8], cache: &str) {
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\nContent-Type: {content_type}\r\nCache-Control: {cache}\r\n\r\n",
+        bytes.len()
+    );
+    let _ = stream
+        .write_all(head.as_bytes())
+        .and_then(|()| stream.write_all(bytes));
 }
 
 /// A response that only pages of Orbit itself can read.

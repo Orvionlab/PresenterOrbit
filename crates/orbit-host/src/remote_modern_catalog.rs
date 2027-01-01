@@ -368,7 +368,7 @@ pub(super) fn live_resolved(status: &Value) -> Result<super::super::data::Resolv
     resolved_library_presentation(library, presentation)
 }
 
-fn resolved_library_presentation(
+pub(super) fn resolved_library_presentation(
     library: &Value,
     presentation: &Value,
 ) -> Result<super::super::data::Resolved, String> {

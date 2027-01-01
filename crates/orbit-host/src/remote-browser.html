@@ -1,364 +1,552 @@
 <!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#202020" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#e8ebef" media="(prefers-color-scheme: light)">
+<meta name="mobile-web-app-capable" content="yes">
 <title>Presenter Orbit Remote</title>
 <style>
-body{font:16px system-ui;background:#131820;color:#edf2fa;max-width:760px;margin:0 auto;padding:24px}h1{font-size:24px}section{padding:16px;background:#202936;border-radius:10px;margin:16px 0}button{font:inherit;padding:12px;margin:4px;border:0;border-radius:6px;background:#4082d0;color:white;cursor:pointer}button:disabled{opacity:.45;cursor:default}button[aria-pressed="true"]{background:#24528b;box-shadow:inset 0 0 0 2px #a9cfff}button[data-command="libraryCue"],button[data-command="playlistCue"],button[data-command="cue"]{vertical-align:top;min-height:90px;width:min(210px,100%);text-align:left;white-space:pre-wrap}input{font:inherit;padding:10px;margin:4px;width:140px;border:1px solid #8292a8;border-radius:6px;background:#131820;color:#edf2fa}#timers>div{padding:12px 0;border-bottom:1px solid #3c4c60}.timer-name{font-weight:600}#feedback{white-space:pre-wrap}#slide{white-space:pre-wrap}small{display:block;color:#bcc8d8}.definition{padding:12px 0;border-bottom:1px solid #3c4c60}input[type="checkbox"]{width:auto}#macro-runs{white-space:pre-wrap;padding-left:20px}
+:root{color-scheme:dark;--bg:#1f1f1f;--shell:#202020;--panel:#2f2f2f;--strong:#252525;--soft:#3f3f3f;--field:#1f1f1f;--matte:#050607;--text:#f2f2f2;--muted:#bdbdbd;--subtle:#8f8f8f;--border:#555;--line:#3f3f3f;--control:#242424;--hover:#3b3b3b;--accent:#2f78bf;--selected:#1d73c9;--selected-soft:#2f5070;--live:#f7a600;--on-live:#050607;--danger:#b43c3c;--focus:#5aa7ff;--on:#30d56f;--thumb:190px}
+@media (prefers-color-scheme:light){:root{color-scheme:light;--bg:#f4f5f7;--shell:#e8ebef;--panel:#f8fafc;--strong:#eef2f6;--soft:#e7edf4;--field:#fff;--matte:#102033;--text:#1f2933;--muted:#607085;--subtle:#7b8794;--border:#c8d2df;--line:#d6dde6;--control:#fff;--hover:#e7edf4;--accent:#155fa8;--selected:#155fa8;--selected-soft:#c6ddf5;--focus:#155fa8;--on:#17884c}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%}
+body{margin:0;display:grid;grid-template-rows:auto minmax(0,1fr) auto;height:100dvh;font:14px/1.4 system-ui,sans-serif;background:var(--bg);color:var(--text);-webkit-tap-highlight-color:transparent;padding-left:env(safe-area-inset-left);padding-right:env(safe-area-inset-right)}
+h1,h2,h3,p{margin:0}
+h2{font-size:14px;font-weight:600}
+h3{font-size:13px;font-weight:600;color:var(--muted)}
+button,input,select{font:inherit;color:inherit}
+button,select,input{min-height:32px;border:1px solid var(--border);border-radius:4px;background:var(--control)}
+button{padding:4px 12px;cursor:pointer;touch-action:manipulation}
+button:hover{background:var(--hover)}
+button:disabled{opacity:.45;cursor:default}
+button.on{border-color:var(--live);box-shadow:inset 0 0 0 1px var(--live)}
+button.danger{background:var(--danger);border-color:var(--danger);color:#fff}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+input,select{padding:4px 8px;background:var(--field);min-width:0}
+input[type=range]{accent-color:var(--accent);padding:0;border:0;background:none}
+input[type=checkbox]{min-height:0;width:18px;height:18px;accent-color:var(--accent)}
+:focus-visible{outline:2px solid var(--focus);outline-offset:1px}
+.muted{color:var(--muted)}
+.row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.grow{flex:1;min-width:0}
+.ellipsis{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.time{font-variant-numeric:tabular-nums}
+
+header{display:flex;align-items:center;gap:12px;min-height:48px;padding:6px 12px;padding-top:max(6px,env(safe-area-inset-top));background:var(--shell);border-bottom:1px solid var(--line)}
+#dot{flex:none;width:9px;height:9px;border-radius:50%;background:var(--subtle)}
+#dot.ok{background:var(--on)}
+#dot.bad{background:var(--danger)}
+nav{display:flex;gap:2px}
+nav button{border-color:transparent;background:none;font-weight:600;color:var(--muted)}
+nav button[aria-current=page]{background:var(--selected);color:#fff}
+
+main{display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr);min-height:0;overflow:hidden}
+main>section,main>aside{min-height:0;overflow:auto;overscroll-behavior:contain}
+body[data-view=show] main{grid-template-columns:250px minmax(0,1fr) 330px}
+body[data-view=show] #media,body[data-view=show] #controls,body[data-view=live] main>:not(#live),body[data-view=media] main>:not(#media),body[data-view=controls] main>:not(#controls){display:none}
+
+#browser{background:var(--panel);border-right:1px solid var(--line)}
+.tools{position:sticky;top:0;z-index:2;display:grid;gap:8px;padding:10px;background:inherit;border-bottom:1px solid var(--line)}
+.segments{display:flex}
+.segments button{flex:1;border-radius:0}
+.segments button:first-child{border-radius:4px 0 0 4px}
+.segments button:last-child{border-radius:0 4px 4px 0;margin-left:-1px}
+.segments button[aria-pressed=true]{background:var(--selected);border-color:var(--selected);color:#fff}
+.list h3{padding:12px 12px 4px}
+.list h3.header{padding-top:8px;color:var(--text)}
+.list button{display:flex;align-items:center;gap:8px;width:100%;min-height:36px;padding:6px 12px;border:0;border-radius:0;background:none;text-align:left}
+.list button:hover{background:var(--hover)}
+.list button[aria-current=true]{background:var(--selected);color:#fff}
+.list button::before{content:"";flex:none;width:7px;height:7px;border-radius:50%}
+.list button.live::before{background:var(--live)}
+.empty{padding:24px 12px;color:var(--muted);text-align:center}
+
+#slides{background:var(--bg)}
+#slides .tools{display:flex;flex-wrap:wrap;align-items:center;background:var(--bg)}
+#slides-title{flex:1;min-width:0}
+#back{display:none}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(var(--thumb),100%),1fr));gap:10px;padding:10px}
+.cue{display:flex;flex-direction:column;padding:0;overflow:hidden;border:2px solid var(--line);background:var(--strong);text-align:left}
+.cue:hover{border-color:var(--border)}
+.cue.live{border-color:var(--live);box-shadow:none}
+.cue.live .caption{background:var(--live)!important;color:var(--on-live)!important}
+.picture{position:relative;display:block;width:100%;aspect-ratio:16/9;overflow:hidden;background:var(--matte);color:#f2f2f2}
+.picture span{position:absolute;inset:0;padding:6px;overflow:hidden;font-size:12px;text-align:center;white-space:pre-line}
+.picture img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:var(--matte)}
+.caption{display:flex;gap:6px;width:100%;padding:3px 8px;font-size:12px;background:var(--soft)}
+.textlist{display:block}
+.textlist .grid{grid-template-columns:minmax(0,1fr);gap:4px}
+.textlist .cue{flex-direction:row}
+.textlist .picture{display:none}
+.textlist .caption{width:120px;flex:none}
+.cue .words{display:none}
+.textlist .words{display:block;flex:1;padding:6px 10px;white-space:pre-line}
+
+#live{display:grid;align-content:start;gap:12px;padding:12px;background:var(--panel);border-left:1px solid var(--line)}
+#live .picture{border:1px solid var(--line)}
+#program,#now{display:grid;align-content:start;gap:12px;min-width:0}
+#live figure{margin:0;display:grid;gap:4px}
+#live figcaption{display:flex;gap:8px;justify-content:space-between}
+.step{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.step button{min-height:48px;font-weight:600}
+.notes{white-space:pre-line;padding:8px;background:var(--strong);border-left:3px solid var(--accent)}
+.words{white-space:pre-line;overflow-wrap:anywhere}
+body[data-view=show] #live .big,body[data-view=show] #now .pair figure:first-child{display:none}
+body[data-view=live] main{grid-template-columns:minmax(0,1fr)}
+body[data-view=live] #live{border:0;grid-template-columns:minmax(0,2fr) minmax(280px,1fr);padding:16px;gap:16px;align-items:start}
+body[data-view=live] #live .step button{min-height:72px;font-size:18px}
+body[data-view=live] #live .notes{font-size:20px}
+body[data-view=live] #live .big{font-size:20px}
+
+#media,#controls{padding:12px}
+#media{display:grid;align-content:start;gap:12px}
+.panel{min-width:0;border:1px solid var(--line);background:var(--panel)}
+.panel>h2,.panel>summary{padding:8px 10px;border-bottom:1px solid var(--line);background:var(--strong)}
+.panel>summary{cursor:pointer;font-weight:600}
+.panel>div{display:grid;gap:8px;padding:10px}
+.pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:12px}
+.seek{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px;align-items:center}
+/* The columns sit in their own box: inside the scrolling view itself they would grow sideways. */
+#panels{columns:340px;column-gap:12px}
+#panels .panel{break-inside:avoid;margin-bottom:12px}
+.item{display:grid;gap:6px;padding-bottom:8px;border-bottom:1px solid var(--line)}
+.item:last-child{padding:0;border:0}
+.buttons{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:6px}
+.buttons button{min-height:40px}
+.clock{font-size:22px;font-weight:600}
+.clock.over{color:var(--danger)}
+.fields{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px}
+
+#pad{display:none}
+#toast{position:fixed;left:50%;bottom:24px;z-index:9;max-width:min(520px,92vw);padding:10px 16px;transform:translateX(-50%);border:1px solid var(--border);border-radius:4px;background:var(--soft)}
+#toast.bad{border-color:var(--danger);background:var(--danger);color:#fff}
+
+@media (max-width:1100px){body[data-view=show] main{grid-template-columns:220px minmax(0,1fr)}body[data-view=show] #live{display:none}}
+@media (max-width:760px){
+:root{--thumb:150px}
+button,select,input{min-height:44px}
+input,select{font-size:16px}
+header{min-height:44px}
+body{padding-bottom:calc(53px + env(safe-area-inset-bottom))}
+nav{position:fixed;inset:auto 0 0;z-index:5;border-top:1px solid var(--line);background:var(--shell);padding:4px 4px calc(4px + env(safe-area-inset-bottom))}
+nav button{flex:1;padding:4px}
+.list button{min-height:48px}
+body[data-view=show] main{grid-template-columns:minmax(0,1fr)}
+body[data-view=show]:not([data-open]) #slides,body[data-view=show][data-open] #browser{display:none}
+#browser{border:0}
+#back{display:block}
+#slides .tools .options{width:100%}
+#options input{flex:1}
+body[data-view=show] #pad{display:grid;padding:8px;background:var(--shell);border-top:1px solid var(--line)}
+body[data-view=live] #live{grid-template-columns:minmax(0,1fr);padding:10px}
+#toast{bottom:150px}
+}
 </style>
-<h1>Presenter Orbit Remote</h1>
-<p id="connection" role="status">Connecting…</p>
-<section><h2>Library</h2><div id="library"></div></section>
-<section><h2>Playlists</h2><div id="playlists"></div></section>
-<section><h2 id="presentation">Live presentation</h2><p id="slide"></p>
-<h3>Next cue</h3><div id="next-cue"></div>
-<div id="navigation"></div><h3>Cues in the live arrangement</h3><div id="cues"></div></section>
-<section><h2>Media Bin</h2><div id="media-bin"></div><div id="media-transport"></div><label>Playback position within trimmed range <input id="media-seek" type="range" min="0" max="100" step="0.1" value="0" aria-label="media playback position percent"></label><button id="media-seek-button">Seek</button></section>
-<section><h2>Audio Bin</h2><div id="audio-bin"></div><div id="audio-transport"></div><label>Playback position within trimmed range <input id="audio-seek" type="range" min="0" max="100" step="0.1" value="0" aria-label="audio playback position percent"></label><button id="audio-seek-button">Seek</button></section>
-<section><h2>Tickers</h2><div id="tickers"></div><p id="ticker-status" role="status"></p><div id="ticker-transport"></div><input id="ticker-seek" type="number" min="0" max="86400" step="0.1" value="0" aria-label="Ticker seek seconds"><button id="ticker-seek-button">Seek</button></section>
-<section><h2>Timers</h2><div id="timers"></div></section>
-<section><h2>Timer definitions</h2><small>Edits the saved timer definitions of the active workspace. Unsaved drafts are kept while status refreshes.</small><div id="timer-definitions"></div></section>
-<section><h2>Stage message</h2><p id="stage-message-status" role="status"></p><input id="stage-message-text" type="text" aria-label="Stage message text"><div id="stage-message-controls"></div></section>
-<section><h2>Stage screen layouts</h2><div id="stage-layouts"></div></section>
-<section><h2>Messages</h2><p id="message-status" role="status"></p><div id="messages"></div></section>
-<section><h2>Message definitions</h2><small>Edits saved message text and text token values. Unsaved drafts are kept while status refreshes.</small><div id="message-definitions"></div></section>
-<section><h2>Props</h2><div id="props"></div></section>
-<section><h2>Clear layers</h2><div id="layers"></div><h3>Clear groups</h3><div id="clear-groups"></div></section>
-<section><h2>Audience Looks</h2><div id="looks"></div></section>
-<section><h2>Macros</h2><small>A macro is completed only after every enabled action, including delayed, nested and native actions, has finished. A failure names each failed action.</small><div id="macros"></div><ol id="macro-runs" aria-live="polite"></ol></section>
-<section><h2>Capture</h2><p id="capture-status" role="status"></p><div id="capture"></div></section>
-<section><h2>Command status</h2><p id="feedback" role="status" aria-live="polite">No command sent.</p></section>
+<body data-view="show">
+<header>
+<span id="dot" role="img" aria-label="Connection"></span>
+<div class="grow"><h1 id="title" class="ellipsis" style="font-size:14px">Presenter Orbit</h1><div id="connection" class="muted ellipsis" role="status" style="font-size:12px">Connecting…</div></div>
+<nav id="nav" aria-label="Views"></nav>
+<button id="clear-all" class="danger">Clear all</button>
+</header>
+<main>
+<section id="browser" aria-label="Library and playlists"><div class="tools"><div class="segments" id="kinds"></div><input id="filter" type="search" placeholder="Search" aria-label="Search presentations"></div><div id="list" class="list"></div></section>
+<section id="slides" aria-label="Slides"><div class="tools"><button id="back" aria-label="Back to the list">‹</button><h2 id="slides-title" class="ellipsis"></h2><div class="row options" id="options"></div></div><div id="cues"></div></section>
+<aside id="live" aria-label="Live"><div id="program"></div><div id="now"></div></aside>
+<section id="media" aria-label="Media"><div id="transport" class="pair"></div><div id="bins"></div></section>
+<section id="controls" aria-label="Controls"><div id="panels"></div></section>
+</main>
+<div id="pad" class="step"></div>
+<div id="toast" role="status" aria-live="polite" hidden></div>
 <script>
-const macroTitles = new Map();
-let workspacePath = null, busy = false, selectedLibrary = null, selectedPresentation = null, selectedArrangement = null, selectedPlaylist = null, selectedPlaylistEntry = null, stageDraftWorkspace = null;
-const el = id => document.getElementById(id);
+const $ = id => document.getElementById(id);
+let load = Date.now();
+const drafts = {}, built = {}, macros = [];
+const layers = {slide: 'Slide', media: 'Media', videoInput: 'Video input', props: 'Props', messages: 'Messages', announcements: 'Announcements', music: 'Audio'};
+const store = (key, value) => { try { if (value === undefined) return localStorage.getItem(`orbit-${key}`); localStorage.setItem(`orbit-${key}`, value); } catch { return null; } };
+let S = null, connected = false, clockOffset = 0, clocks = {}, dragging = null, output = null, toastTimer;
+let kind = store('kind') || 'library', picked = null, layout = store('layout') || 'grid';
+
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [name, value] of Object.entries(props)) {
+    if (value === undefined || value === null) continue;
+    if (name === 'data') Object.assign(node.dataset, value);
+    else if (name.startsWith('aria')) node.setAttribute(name.replace('aria', 'aria-').toLowerCase(), value);
+    else if (name in node) node[name] = value;
+    else node.setAttribute(name, value);
+  }
+  node.append(...children.flat().filter(child => child !== null && child !== undefined && child !== false));
+  return node;
+}
+const button = (textContent, onclick, props = {}) => el('button', {type: 'button', textContent, onclick, ...props});
+// Keeps what someone typed, the focus and the scroll position when a status update rebuilds a part of the page.
+function field(key, value, props = {}) {
+  const node = el('input', {...props, data: {key}});
+  if (props.type === 'checkbox') { node.checked = drafts[key] ?? value; node.onchange = () => { drafts[key] = node.checked; }; }
+  else { node.value = drafts[key] ?? value; node.oninput = () => { drafts[key] = node.value; }; }
+  return node;
+}
+function pane(id, inputs, build) {
+  const key = JSON.stringify(inputs), node = $(id);
+  if (built[id] === key) return false;
+  built[id] = key;
+  const focus = node.contains(document.activeElement) ? document.activeElement : null;
+  const at = focus?.dataset.key, caret = focus?.type === 'text' ? focus.selectionStart : null, scroll = node.scrollTop;
+  node.replaceChildren(...[build()].flat(9).filter(Boolean));
+  node.scrollTop = scroll;
+  const again = at && node.querySelector(`[data-key="${CSS.escape(at)}"]`);
+  if (again) { again.focus({preventScroll: true}); if (caret !== null) again.setSelectionRange(caret, caret); }
+  return true;
+}
+function toast(text, bad = false) {
+  const node = $('toast');
+  node.textContent = text; node.className = bad ? 'bad' : ''; node.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { node.hidden = true; }, bad ? 6000 : 1800);
+}
+const picture = (kind, query, size) => `/api/v1/image/${kind}?${new URLSearchParams({...query, size, v: S.workspaceRevision})}`;
+function frame(source, words = '') {
+  const image = el('img', {alt: '', loading: 'lazy', decoding: 'async', src: source});
+  image.onerror = () => image.remove();
+  return el('div', {className: 'picture'}, el('span', {textContent: words}), image);
+}
+const time = seconds => { const whole = Math.floor(Math.abs(seconds)), hours = Math.floor(whole / 3600); return `${seconds < 0 ? '-' : ''}${hours ? `${hours}:${String(Math.floor(whole / 60) % 60).padStart(2, '0')}` : Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`; };
+
 async function api(path, payload) {
-  const response = await fetch(path, {credentials:'same-origin',cache:'no-store',...(payload ? {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)} : {})});
+  const response = await fetch(path, {credentials: 'same-origin', cache: 'no-store', ...(payload ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)} : {})});
   const result = await response.json();
-  if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
+  if (!response.ok || result.ok === false) throw new Error(result.error || `HTTP ${response.status}`);
   return result;
 }
-function button(parent, title, command, id, enabled = true) {
-  const node = document.createElement('button'); node.textContent = title;node.dataset.command = command;
-  node.disabled = busy || !enabled || !workspacePath;
-  node.dataset.disabled = String(!enabled || !workspacePath);
-  node.onclick = () => send({command,...(id ? {id,workspacePath} : {})});
-  parent.append(node);
-}
-function setBusy(value) {busy = value;document.querySelectorAll('button,input,select').forEach(node => {node.disabled = value || node.dataset.disabled === 'true';});}
-async function send(payload) {
-  if (busy) return;
-  setBusy(true);
+async function send(payload, done) {
+  if (!S?.workspacePath) return toast('There is no active workspace.', true);
   try {
-    const result = await api('/api/v1/command', payload);
-    el('feedback').textContent = result.status === 'queued' ? 'Accepted and queued. Waiting for execution feedback…' : `${result.status}${result.revision !== undefined ? ` · native revision ${result.revision}` : ''}`;
-    if (result.requestId && result.command === 'macro') {el('feedback').textContent = 'Macro accepted; completion is tracked in the Macros section.';void trackMacro(result);}
-    else if (result.requestId) await waitResult(result.requestId);
-    else if (result.status === 'queued') el('feedback').textContent = 'Navigation queued; execution is not confirmed by this endpoint.';
-  } catch (error) {el('feedback').textContent = `Command failed: ${error.message}`;}
-  finally {setBusy(false);await refresh();}
-}
-async function waitResult(requestId) {
-  for (;;) {
-    const result = await api(`/api/v1/commands/${encodeURIComponent(requestId)}`);
-    if (result.status !== 'queued') {
-      el('feedback').textContent = result.status === 'applied' ? ({stageLayout:'Stage layout assigned.',timerDefinition:'Timer definition saved.',messageDefinition:'Message definition saved.'}[result.command] || 'Audience Look applied.') : result.status === 'dispatched' ? (result.command === 'message' ? 'Message command dispatched to the message runtime.' : 'Clear group dispatched.') : `Execution ${result.status}: ${result.error}`;
-      return;
+    let result = await api('/api/v1/command', {workspacePath: S.workspacePath, ...payload});
+    const macro = payload.command === 'macro' ? {title: title(S.macros, payload.id), state: 'running'} : null;
+    if (macro) { macros.unshift(macro); macros.length = Math.min(macros.length, 5); render(); }
+    while (result.requestId && ['queued', ...(macro ? ['dispatched'] : [])].includes(result.status)) {
+      await new Promise(resolve => setTimeout(resolve, 250));
+      result = await api(`/api/v1/commands/${encodeURIComponent(result.requestId)}`);
     }
-    await new Promise(resolve => setTimeout(resolve, 250));
+    const failed = ['error', 'unconfirmed', 'failed', 'invalid-target'].includes(result.status);
+    if (macro) { macro.state = failed ? result.error || result.status : 'completed'; render(); }
+    if (failed) throw new Error(result.error || result.status);
+    if (done) toast(done);
+    return true;
+  } catch (error) { toast(error.message, true); return false; }
+}
+const title = (list, id) => list?.find(entry => entry.id === id)?.title || id;
+
+// Navigation
+const views = {show: 'Show', live: 'Live', media: 'Media', controls: 'Controls'};
+function open(view) {
+  document.body.dataset.view = view; store('view', view);
+  for (const node of $('nav').children) node.toggleAttribute('aria-current', false);
+  $(`nav-${view}`).setAttribute('aria-current', 'page');
+  render(); void readClocks(); void showOutput();
+}
+$('nav').append(...Object.entries(views).map(([id, name]) => button(name, () => open(id), {id: `nav-${id}`})));
+$('clear-all').onclick = () => send({command: 'clearAll'});
+$('back').onclick = () => { delete document.body.dataset.open; };
+$('filter').oninput = () => render();
+const step = () => [button('Previous', () => send({command: 'previousSlide'})), button('Next', () => send({command: 'nextSlide'}), {className: 'primary'})];
+$('pad').append(...step());
+document.addEventListener('keydown', event => {
+  if (event.target.closest('input,select,button,summary') || event.ctrlKey || event.altKey || event.metaKey || !['show', 'live'].includes(document.body.dataset.view)) return;
+  const command = {ArrowRight: 'nextSlide', ArrowDown: 'nextSlide', PageDown: 'nextSlide', ' ': 'nextSlide', ArrowLeft: 'previousSlide', ArrowUp: 'previousSlide', PageUp: 'previousSlide'}[event.key];
+  if (command) { event.preventDefault(); void send({command}); }
+});
+
+// Show: list, slides
+const allPresentations = () => (S.libraries ?? []).flatMap(library => library.presentations.map(item => ({library, item})));
+function selection() {
+  if (!picked) return null;
+  if (picked.kind === 'playlist') {
+    const playlist = S.playlists?.find(entry => entry.id === picked.list), entry = playlist?.entries.find(entry => entry.id === picked.id);
+    return entry && {name: entry.title, presentation: entry.presentationId, slides: entry.slides, entry: entry.id, arrangement: entry.arrangementId,
+      cue: {command: 'playlistCue', playlistId: playlist.id, playlistEntryId: entry.id, presentationId: entry.presentationId}};
+  }
+  const library = S.libraries?.find(entry => entry.id === picked.list), item = library?.presentations.find(entry => entry.id === picked.id);
+  if (!item) return null;
+  const arrangement = item.arrangements?.find(entry => entry.id === picked.arrangement);
+  return {name: item.title, presentation: item.id, slides: (arrangement ?? item).slides, entry: null, arrangements: item.arrangements, arrangement: arrangement?.id ?? item.arrangementId,
+    cue: {command: 'libraryCue', libraryId: library.id, presentationId: item.id, playlistEntryId: null, ...(arrangement ? {arrangementId: arrangement.id} : {})}};
+}
+function liveTarget() {
+  const live = S.presentation;
+  if (!live?.id) return null;
+  if (live.playlistEntryId) {
+    const playlist = S.playlists?.find(list => list.entries.some(entry => entry.id === live.playlistEntryId));
+    return playlist && {kind: 'playlist', list: playlist.id, id: live.playlistEntryId};
+  }
+  const found = allPresentations().find(({item}) => item.id === live.id);
+  return found && {kind: 'library', list: found.library.id, id: live.id, arrangement: live.arrangementId};
+}
+const same = (a, b) => Boolean(a && b) && a.kind === b.kind && a.list === b.list && a.id === b.id;
+function pick(target) { picked = target; document.body.dataset.open = ''; $('slides').scrollTop = 0; render(); }
+function renderList() {
+  const words = $('filter').value.trim().toLowerCase(), matches = name => !words || String(name ?? '').toLowerCase().includes(words);
+  pane('kinds', kind, () => [['library', 'Library'], ['playlist', 'Playlists']].map(([id, name]) => button(name, () => { kind = id; store('kind', id); render(); }, {ariaPressed: String(kind === id), data: {key: id}})));
+  const live = liveTarget();
+  const row = target => button('', () => pick(target), {className: same(target, live) ? 'live' : '', ariaCurrent: String(same(target, picked)), data: {key: `${target.list}/${target.id}`}});
+  const rows = kind === 'library'
+    ? (S.libraries ?? []).map(list => ({list, items: list.presentations.filter(item => matches(item.title))}))
+    : (S.playlists ?? []).filter(list => list.modern?.type !== 'folder').map(list => ({list, items: (list.modern?.items ?? []).filter(item => item.type === 'header' ? !words : item.presentationId && matches(item.title))}));
+  pane('list', [kind, live, picked, rows.map(({list, items}) => [list.id, list.title, items.map(item => [item.id, item.title, item.type, item.arrangementTitle])])], () => {
+    const shown = rows.filter(({items}) => items.length || !words).map(({list, items}) => [el('h3', {textContent: list.title}), items.map(item => {
+      if (item.type === 'header') return el('h3', {className: 'header', textContent: item.title});
+      const node = row({kind, list: list.id, id: item.id});
+      node.append(el('span', {className: 'ellipsis', textContent: item.title + (item.arrangementTitle ? ` · ${item.arrangementTitle}` : '')}));
+      return node;
+    })]);
+    return shown.length ? shown : el('p', {className: 'empty', textContent: words ? 'Nothing found' : 'Nothing here yet'});
+  });
+}
+const details = id => allPresentations().find(({item}) => item.id === id)?.item.modern;
+function renderSlides() {
+  const now = selection();
+  $('slides-title').textContent = now?.name ?? '';
+  pane('options', [layout, now?.arrangements?.map(entry => [entry.id, entry.title]), now?.arrangement], () => [
+    now?.arrangements?.length ? el('select', {ariaLabel: 'Arrangement', onchange: event => { picked = {...picked, arrangement: event.target.value}; render(); }}, now.arrangements.map(entry => el('option', {value: entry.id, textContent: entry.title, selected: entry.id === now.arrangement}))) : null,
+    el('input', {type: 'range', min: 110, max: 420, value: store('thumb') || (innerWidth <= 760 ? 150 : 190), ariaLabel: 'Preview size', hidden: layout !== 'grid', oninput: event => { store('thumb', event.target.value); document.documentElement.style.setProperty('--thumb', `${event.target.value}px`); }}),
+    el('div', {className: 'segments'}, [['grid', 'Grid'], ['list', 'Text']].map(([id, name]) => button(name, () => { layout = id; store('layout', id); render(); }, {ariaPressed: String(layout === id), data: {key: id}}))),
+  ]);
+  $('cues').className = layout === 'list' ? 'textlist' : '';
+  const source = now && details(now.presentation), styles = new Map();
+  for (const slide of source?.slides ?? []) {
+    const setting = source.groupSettings?.find(entry => entry.id === slide.groupId || (slide.groupName && entry.name === slide.groupName));
+    styles.set(slide.id, [slide.groupName || setting?.name || '', slide.groupColor || setting?.color || '']);
+  }
+  pane('cues', [S.workspaceRevision, now?.cue, now?.slides, [...styles.values()]], () => {
+    if (!now) return el('p', {className: 'empty', textContent: 'Choose a presentation'});
+    return el('div', {className: 'grid'}, now.slides.map(slide => {
+      const [group, color] = styles.get(slide.id) ?? ['', ''], dark = /^#[0-9a-f]{6}$/i.test(color) && [1, 3, 5].reduce((sum, at, index) => sum + parseInt(color.slice(at, at + 2), 16) * [.299, .587, .114][index], 0) < 150;
+      const caption = el('span', {className: 'caption'}, el('b', {textContent: slide.index}), el('span', {className: 'ellipsis', textContent: [group, slide.title].filter(Boolean).join(' · ')}));
+      if (/^#[0-9a-f]{6}$/i.test(color)) { caption.style.background = color; caption.style.color = dark ? '#fff' : '#050607'; }
+      return el('button', {type: 'button', className: 'cue', disabled: slide.disabled, ariaLabel: `${slide.index}. ${group || slide.title || ''} ${slide.text ?? ''}`, data: {slide: slide.id, instance: slide.cueInstanceId ?? '', key: `${slide.id}/${slide.cueInstanceId ?? ''}`},
+        onclick: () => send({...now.cue, slideId: slide.id, cueInstanceId: slide.cueInstanceId ?? null})},
+      frame(picture('slide', {presentation: now.presentation, slide: slide.id}, 480), slide.text ?? ''), caption, el('span', {className: 'words', textContent: slide.text ?? ''}));
+    }));
+  });
+  const live = now && S.presentation?.id === now.presentation && (S.presentation.playlistEntryId ?? null) === now.entry ? S.currentSlide : null;
+  for (const node of $('cues').querySelectorAll('.cue')) {
+    const on = Boolean(live) && node.dataset.slide === live.id && (!live.cueInstanceId || !node.dataset.instance || node.dataset.instance === live.cueInstanceId);
+    if (on && !node.classList.contains('live')) node.scrollIntoView({block: 'nearest', behavior: 'smooth'});
+    node.classList.toggle('live', on);
+    node.toggleAttribute('aria-current', on);
   }
 }
-async function trackMacro(accepted) {
-  const row = document.createElement('li'), label = macroTitles.get(accepted.id) || accepted.id;
-  el('macro-runs').prepend(row);
-  while (el('macro-runs').children.length > 5) el('macro-runs').lastChild.remove();
-  try {
-    for (;;) {
-      const result = await api(`/api/v1/commands/${encodeURIComponent(accepted.requestId)}`);
-      if (result.status === 'completed') {row.textContent = `${label}: completed`;return;}
-      if (result.status !== 'queued' && result.status !== 'dispatched') {row.textContent = `${label}: ${result.status}: ${result.error}`;return;}
-      row.textContent = result.status === 'queued' ? `${label}: accepted, waiting for execution feedback…` : `${label}: running, waiting for delayed and native actions…`;
-      await new Promise(resolve => setTimeout(resolve, 500));
-    }
-  } catch (error) {row.textContent = `${label}: status unavailable: ${error.message}`;}
+
+// Live: program picture, current and next slide
+const screens = () => (S.outputs ?? []);
+function renderLive() {
+  const list = screens();
+  if (!list.some(screen => screen.id === output)) output = (list.find(screen => screen.type !== 'stage') ?? list[0])?.id ?? null;
+  pane('program', [output, list.map(screen => [screen.id, screen.label, screen.active])], () => [
+    el('figure', {}, el('div', {className: 'picture'}, el('img', {id: 'output', alt: 'Live output'})),
+      el('figcaption', {}, list.length > 1 ? el('select', {ariaLabel: 'Screen', data: {key: 'screen'}, onchange: event => { output = event.target.value; render(); void showOutput(); }}, list.map(screen => el('option', {value: screen.id, textContent: screen.label, selected: screen.id === output}))) : el('span', {textContent: list[0]?.label ?? 'No screens'}),
+        el('span', {className: 'muted', textContent: list.find(screen => screen.id === output)?.active ? 'Screen on' : 'Screen off'}))),
+    el('div', {className: 'step'}, step()),
+    el('div', {className: 'step'}, button('Previous item', () => send({command: 'previousItem'})), button('Next item', () => send({command: 'nextItem'}))),
+  ]);
+  const live = S.presentation;
+  pane('now', [live?.id, live?.title, live?.slideIndex, live?.slideCount, live?.playlistEntryId, S.currentSlide, S.nextSlide, S.workspaceRevision, active(), timers().map(timer => timer.id)], () => {
+    const show = (name, slide, props) => el('figure', {}, el('figcaption', {}, el('h3', {textContent: name}), el('span', {className: 'muted ellipsis', textContent: slide?.title ?? ''})),
+      slide ? el(props ? 'button' : 'div', {...props, className: props ? 'cue' : ''}, frame(picture('slide', {presentation: live.id, slide: slide.id}, 480), slide.text)) : el('p', {className: 'muted', textContent: name === 'Next' && live ? 'End of the presentation' : 'Nothing is live'}),
+      slide?.text ? el('p', {className: 'words big', textContent: slide.text}) : null);
+    return [
+      live ? el('p', {className: 'muted', textContent: `${live.title} · ${live.slideIndex ?? '–'} of ${live.slideCount}`}) : null,
+      S.currentSlide?.notes ? el('p', {className: 'notes', textContent: S.currentSlide.notes}) : null,
+      el('div', {className: 'pair'}, show('Current', S.currentSlide), show('Next', S.nextSlide, S.nextSlide && {type: 'button', ariaLabel: 'Show the next slide', onclick: () => send({command: 'cue', presentationId: live.id, playlistEntryId: live.playlistEntryId ?? null, slideId: S.nextSlide.id, cueInstanceId: S.nextSlide.cueInstanceId ?? null})})),
+      timers().length ? el('div', {}, timers().map(timer => el('div', {className: 'row'}, el('span', {className: 'grow ellipsis', textContent: timer.name}), el('b', {className: 'time', data: {timer: timer.id}})))) : null,
+      clearButtons(),
+    ];
+  });
 }
-function syncDefinitionRows(container, items, create, update) {
-  const ids = new Set(items.map(item => item.id));
-  for (const row of Array.from(container.children)) if (!ids.has(row.dataset.id)) row.remove();
-  for (const item of items) {
-    let row = Array.from(container.children).find(node => node.dataset.id === item.id);
-    row = row || document.createElement('div');
-    row.item = item;
-    if (!row.parentNode) {row.className = 'definition';row.dataset.id = item.id;create(row);container.append(row);}
-    update(row,item);
-    row.querySelectorAll('button,input').forEach(node => {node.dataset.disabled = String(!workspacePath || node.dataset.locked === 'true');node.disabled = busy || node.dataset.disabled === 'true';});
-  }
-  if (!items.length && !container.children.length) container.textContent = 'No definitions available.';
-  else if (items.length && container.firstChild?.nodeType === Node.TEXT_NODE) container.firstChild.remove();
+const active = () => ({slide: Boolean(S.currentSlide), media: Boolean(S.background?.id), videoInput: Boolean(S.liveVideoInputId), props: Boolean(S.livePropIds?.length), messages: Boolean(S.activeMessage), announcements: Boolean(S.announcements?.slide), music: Boolean(S.audio?.id)});
+const clearButtons = () => el('div', {className: 'buttons', role: 'group', ariaLabel: 'Clear layers'}, Object.entries(layers).map(([layer, name]) => button(`Clear ${name.toLowerCase()}`, () => send({command: 'clearLayer', layer}), {className: active()[layer] ? 'on' : ''})));
+let fetching = false;
+async function showOutput() {
+  const node = $('output');
+  if (fetching || document.hidden || !connected || !node?.offsetParent || !output) return;
+  fetching = true;
+  await new Promise(resolve => {
+    const next = new Image();
+    next.onload = () => { node.src = next.src; resolve(); };
+    next.onerror = () => { node.removeAttribute('src'); resolve(); };
+    next.src = `/api/v1/image/output?${new URLSearchParams({id: output, size: 960, t: Date.now()})}`;
+  });
+  fetching = false;
 }
-function field(row, className, type, label) {
-  const input = document.createElement('input');input.type = type;input.className = className;input.setAttribute('aria-label', label);row.append(input);return input;
-}
-function createTimerDefinitionRow(row) {
-  const status = document.createElement('small');status.className = 'persisted';status.setAttribute('role','status');row.append(status);
-  const name = field(row,'draft-name','text','Timer name'), duration = field(row,'draft-duration','number','Timer duration in seconds'), overrun = field(row,'draft-overrun','checkbox','Allow overrun');
-  duration.min = '0';duration.max = '359999';duration.step = '1';
-  const item = row.item;name.value = item.name;duration.value = String(item.durationSeconds);overrun.checked = item.allowsOverrun;
-  button(row,'Save timer','timerDefinition',item.id);
-  row.lastChild.onclick = () => {
-    const current = row.item, patch = {}, trimmed = name.value.trim();
-    if (!trimmed) {el('feedback').textContent = 'A timer name is required.';return;}
-    if (trimmed !== current.name) patch.name = trimmed;
-    if (current.durationEditable) {
-      const seconds = duration.valueAsNumber;
-      if (!Number.isFinite(seconds) || seconds < 0 || seconds > 359999) {el('feedback').textContent = 'Timer duration must be between 0 and 359999 seconds.';return;}
-      if (seconds !== current.durationSeconds) patch.durationSeconds = seconds;
-    }
-    if (overrun.checked !== current.allowsOverrun) patch.allowsOverrun = overrun.checked;
-    if (!Object.keys(patch).length) {el('feedback').textContent = 'No timer changes to save.';return;}
-    void send({command:'timerDefinition',workspacePath,id:current.id,patch});
-  };
-}
-function updateTimerDefinitionRow(row, item) {
-  row.querySelector('.persisted').textContent = `Saved: ${item.name} · ${item.type === 'countdown' ? `${item.durationSeconds} seconds` : `${item.type} timer (duration not editable)`} · overrun ${item.allowsOverrun ? 'on' : 'off'}`;
-  row.querySelector('.draft-duration').dataset.locked = String(!item.durationEditable);
-}
-function createMessageDefinitionRow(row) {
-  const status = document.createElement('small');status.className = 'persisted';status.setAttribute('role','status');row.append(status);
-  const text = field(row,'draft-text','text','Message text');text.style.width = '100%';text.value = row.item.text;
-  const tokens = document.createElement('div');tokens.className = 'tokens';row.append(tokens);
-  button(row,'Save message','messageDefinition',row.item.id);
-  row.lastChild.onclick = () => {
-    const current = row.item, patch = {command:'messageDefinition',workspacePath,id:current.id}, values = {};
-    if (!text.value.trim()) {el('feedback').textContent = 'Message text is required.';return;}
-    if (text.value !== current.text) patch.text = text.value;
-    for (const input of tokens.querySelectorAll('input')) if (input.value !== (current.tokenValues[input.dataset.token] ?? '')) values[input.dataset.token] = input.value;
-    if (Object.keys(values).length) patch.tokenValues = values;
-    if (patch.text === undefined && !patch.tokenValues) {el('feedback').textContent = 'No message changes to save.';return;}
-    void send(patch);
-  };
-}
-function updateMessageDefinitionRow(row, item) {
-  row.querySelector('.persisted').textContent = `Saved: ${item.title || item.id} · ${item.text}`;
-  const tokens = row.querySelector('.tokens'), names = JSON.stringify(item.textTokens);
-  if (tokens.dataset.names === names) return;
-  tokens.dataset.names = names;tokens.replaceChildren();
-  for (const name of item.textTokens) {
-    const input = field(tokens,'draft-token','text',`Value of token ${name}`);input.dataset.token = name;input.placeholder = name;input.value = item.tokenValues[name] ?? '';
+setInterval(showOutput, 700);
+
+// Timers
+const timers = () => S.timers?.filter(timer => S.timerRuns?.[timer.id]) ?? [];
+function tick() {
+  if (!S) return;
+  const now = Date.now() + clockOffset;
+  for (const node of document.querySelectorAll('[data-timer]')) {
+    const run = S.timerRuns?.[node.dataset.timer];
+    const left = run ? run.paused ? run.remaining : run.elapsed ? now - run.end : run.end - now : null;
+    const text = left === null ? 'Not started' : time(Math.ceil(left / 1000));
+    if (node.textContent !== text) node.textContent = text;
+    node.classList.toggle('over', left !== null && left < 0);
   }
 }
-async function refresh() {
-  try {
-    const state = await api('/api/v1/status');
-    if (workspacePath !== state.workspacePath) {selectedLibrary = null;selectedPresentation = null;selectedArrangement = null;selectedPlaylist = null;selectedPlaylistEntry = null;el('timer-definitions').replaceChildren();el('message-definitions').replaceChildren();}
-    workspacePath = state.workspacePath;
-    macroTitles.clear();for (const entry of state.macros || []) macroTitles.set(entry.id,entry.title || entry.id);
-    syncDefinitionRows(el('timer-definitions'),state.timerDefinitions || [],createTimerDefinitionRow,updateTimerDefinitionRow);
-    syncDefinitionRows(el('message-definitions'),state.messageDefinitions || [],createMessageDefinitionRow,updateMessageDefinitionRow);
-    for (const [type, target, transport, active] of [['graphics','media-bin','media-transport',state.background],['audio','audio-bin','audio-transport',state.audio]]) {
-      el(target).replaceChildren();el(transport).replaceChildren();
-      for (const bin of state.mediaBins || []) {
-        const items = bin.items.filter(item => type === 'audio' ? item.type === 'audio' : item.type === 'image' || item.type === 'video');
-        if (!items.length) continue;
-        const heading = document.createElement('h3');heading.textContent = bin.title || bin.id;el(target).append(heading);
-        for (const item of items) {
-          button(el(target),item.title || item.id,'media',item.id);
-          el(target).lastChild.setAttribute('aria-pressed',String(active?.id === item.id));
-          el(target).lastChild.onclick = () => send({command:'media',workspacePath,id:item.id,action:'trigger'});
-        }
-      }
-      const current = (state.mediaBins || []).flatMap(bin => bin.items).find(item => item.id === active?.id);
-      if (current && current.type !== 'image' && Number.isFinite(active.selectionId)) for (const action of ['play','pause','restart',...(type === 'graphics' ? ['inPoint','outPoint'] : [])]) {
-        button(el(transport),({play:'Play',pause:'Pause',restart:'Restart',inPoint:'In point',outPoint:'Out point'})[action],'media',current.id);
-        el(transport).lastChild.setAttribute('aria-pressed',String(action === 'pause' ? active.paused : action === 'play' && !active.paused));
-        el(transport).lastChild.onclick = () => send({command:'media',workspacePath,id:current.id,action,selectionId:active.selectionId});
-      }
-    }
-    for (const [name,active] of [['media',state.background],['audio',state.audio]]) {
-      const current = (state.mediaBins || []).flatMap(bin => bin.items).find(item => item.id === active?.id);
-      const enabled = current && current.type !== 'image' && Number.isFinite(active.selectionId) && workspacePath;
-      for (const suffix of ['seek','seek-button']) {el(name+'-'+suffix).dataset.disabled=String(!enabled);el(name+'-'+suffix).disabled=busy || !enabled;}
-      el(name+'-seek-button').onclick = () => send({command:'media',workspacePath,id:current.id,action:'seek',selectionId:active.selectionId,position:el(name+'-seek').valueAsNumber/100});
-    }
-    for (const playlist of state.mediaBins || []) {
-      if (!playlist.audioPlaylist) continue;
-      const tracks = playlist.items.filter(item => item.type === 'audio');
-      const index = tracks.findIndex(item => item.id === state.audio?.id);
-      if (index < 0 || !Number.isFinite(state.audio.selectionId)) continue;
-      for (const [action,offset] of [['previous',-1],['next',1]]) {
-        button(el('audio-transport'),(action === 'previous' ? 'Previous' : 'Next')+' · '+(playlist.title || playlist.id),'media',state.audio.id,!!tracks[index+offset]);
-        el('audio-transport').lastChild.onclick = () => send({command:'media',workspacePath,id:state.audio.id,action,selectionId:state.audio.selectionId,playlistId:playlist.id,playlistOrder:tracks.map(item => item.id)});
-      }
-    }
-    el('tickers').replaceChildren();el('ticker-transport').replaceChildren();
-    for (const ticker of state.tickers || []) {
-      button(el('tickers'),ticker.title,'ticker',ticker.id);
-      el('tickers').lastChild.setAttribute('aria-pressed',String(state.ticker?.id === ticker.id));
-      el('tickers').lastChild.onclick = () => send({command:'ticker',workspacePath,type:'play',id:ticker.id});
-    }
-    const ticker = state.ticker;
-    el('ticker-status').textContent = ticker ? ticker.sourceError || ticker.title + ' · ' + (ticker.paused ? 'Paused' : 'Running') + ' · ' + ticker.elapsedSeconds.toFixed(1) + ' seconds' : 'No active ticker.';
-    for (const type of ticker ? ['pause','resume','clear'] : []) {
-      button(el('ticker-transport'),type === 'pause' ? 'Pause' : type === 'resume' ? 'Resume' : 'Clear','ticker',ticker.id);
-      el('ticker-transport').lastChild.onclick = () => send({command:'ticker',workspacePath,type,generation:ticker.generation});
-    }
-    for (const id of ['ticker-seek','ticker-seek-button']) {el(id).dataset.disabled = String(!ticker || !workspacePath);el(id).disabled = busy || !ticker || !workspacePath;}
-    el('ticker-seek-button').onclick = () => {
-      const seconds = el('ticker-seek').valueAsNumber;
-      if (!Number.isFinite(seconds) || seconds < 0 || seconds > 86400) {el('feedback').textContent = 'Ticker seek must be between 0 and 86400 seconds.';return;}
-      send({command:'ticker',workspacePath,type:'seek',generation:ticker.generation,seconds});
-    };
-    el('library').replaceChildren();
-    const libraries = state.libraries || [];
-    const library = libraries.find(entry => entry.id === selectedLibrary);
-    const presentation = library?.presentations.find(entry => entry.id === selectedPresentation);
-    for (const entry of libraries) {
-      button(el('library'),entry.title || entry.id,'library');
-      el('library').lastChild.setAttribute('aria-pressed',String(entry.id === selectedLibrary));
-      el('library').lastChild.onclick = () => {selectedLibrary = entry.id;selectedPresentation = null;selectedArrangement = null;void refresh();};
-    }
-    if (library) for (const item of library.presentations) {
-      button(el('library'),item.title || item.id,'presentation');
-      el('library').lastChild.setAttribute('aria-pressed',String(item.id === selectedPresentation));
-      el('library').lastChild.onclick = () => {selectedPresentation = item.id;selectedArrangement = null;void refresh();};
-    }
-    const arrangement = presentation?.arrangements?.find(entry => entry.id === selectedArrangement);
-    if (presentation && selectedArrangement && !arrangement) selectedArrangement = null;
-    if (presentation?.arrangements?.length) {
-      const label = document.createElement('small');label.textContent = 'Arrangement';el('library').append(label);
-      for (const entry of presentation.arrangements) {
-        button(el('library'),entry.title || entry.id,'arrangement');
-        el('library').lastChild.setAttribute('aria-pressed',String(entry.id === (selectedArrangement || presentation.arrangementId)));
-        el('library').lastChild.onclick = () => {selectedArrangement = entry.id;void refresh();};
-      }
-    }
-    if (presentation) for (const cue of arrangement?.slides || presentation.slides) {
-      button(el('library'),`${cue.index}. ${cue.title || cue.text || cue.id}`,'libraryCue',null,!cue.disabled);
-      el('library').lastChild.onclick = () => send({command:'libraryCue',workspacePath,libraryId:library.id,presentationId:presentation.id,...(selectedArrangement ? {arrangementId:selectedArrangement} : {}),playlistEntryId:null,slideId:cue.id,cueInstanceId:cue.cueInstanceId});
-    }
-    el('playlists').replaceChildren();
-    const playlists = state.playlists || [];
-    const playlist = playlists.find(entry => entry.id === selectedPlaylist);
-    const playlistEntry = playlist?.entries.find(entry => entry.id === selectedPlaylistEntry);
-    for (const entry of playlists) {
-      button(el('playlists'),entry.title || entry.id,'playlist');
-      el('playlists').lastChild.setAttribute('aria-pressed',String(entry.id === selectedPlaylist));
-      el('playlists').lastChild.onclick = () => {selectedPlaylist = entry.id;selectedPlaylistEntry = null;void refresh();};
-    }
-    if (playlist) for (const [index,entry] of playlist.entries.entries()) {
-      button(el('playlists'),`${index+1}. ${entry.title || entry.presentationId}${entry.arrangementTitle ? ` · ${entry.arrangementTitle}` : ''}`,'playlistEntry');
-      el('playlists').lastChild.setAttribute('aria-pressed',String(entry.id === selectedPlaylistEntry));
-      el('playlists').lastChild.onclick = () => {selectedPlaylistEntry = entry.id;void refresh();};
-    }
-    if (playlistEntry) for (const cue of playlistEntry.slides) {
-      button(el('playlists'),`${cue.index}. ${cue.title || cue.text || cue.id}`,'playlistCue',null,!cue.disabled);
-      el('playlists').lastChild.onclick = () => send({command:'playlistCue',workspacePath,playlistId:playlist.id,playlistEntryId:playlistEntry.id,presentationId:playlistEntry.presentationId,slideId:cue.id,cueInstanceId:cue.cueInstanceId});
-    }
-    const stage = state.stageMessage;
-    const stageInput = el('stage-message-text');
-    if (stageDraftWorkspace !== workspacePath) {stageInput.value = stage?.text || '';stageDraftWorkspace = workspacePath;}
-    stageInput.dataset.disabled = String(!workspacePath || !stage);
-    stageInput.disabled = busy || !workspacePath || !stage;
-    el('stage-message-status').textContent = stage ? `${stage.state}: ${stage.text}` : 'Stage message unavailable.';
-    el('stage-message-controls').replaceChildren();
-    for (const [title,action] of [['Save text','edit'],['Show','show'],['Hide','hide'],['Clear','clear']]) {
-      button(el('stage-message-controls'),title,'stageMessage',null,Boolean(stage));
-      el('stage-message-controls').lastChild.onclick = () => send({command:'stageMessage',workspacePath,action,...(action === 'edit' ? {text:stageInput.value} : {})});
-    }
-    el('connection').textContent = state.controlsError || (workspacePath ? 'Connected to the active workspace.' : 'No active workspace.');
-    el('presentation').textContent = state.presentation?.title || 'No live presentation';
-    el('slide').textContent = state.currentSlide?.text || '';
-    el('next-cue').replaceChildren();
-    const next = state.nextSlide;
-    if (next && state.presentation) {
-      button(el('next-cue'),next.title || next.text || next.id,'cue');
-      el('next-cue').lastChild.onclick = () => send({command:'cue',workspacePath,presentationId:state.presentation.id,playlistEntryId:state.presentation.playlistEntryId,slideId:next.id,cueInstanceId:next.cueInstanceId});
-    } else el('next-cue').textContent = state.presentation ? 'End of arrangement.' : 'No next cue.';
-    el('navigation').replaceChildren();
-    for (const [title,command] of [['Previous slide','previousSlide'],['Next slide','nextSlide'],['Previous item','previousItem'],['Next item','nextItem'],['Clear all','clearAll']]) button(el('navigation'),title,command);
-    el('cues').replaceChildren();
-    for (const cue of state.presentation?.slides || []) {
-      button(el('cues'),`${cue.index}. ${cue.title || cue.text || cue.id}`, 'cue', null, !cue.disabled);
-      if (state.presentation.slideIndex === cue.index) el('cues').lastChild.setAttribute('aria-current','true');
-      el('cues').lastChild.onclick = () => send({command:'cue',workspacePath,presentationId:state.presentation.id,playlistEntryId:state.presentation.playlistEntryId,slideId:cue.id,cueInstanceId:cue.cueInstanceId});
-    }
-    const timerIds = new Set((state.timers || []).map(timer => timer.id));
-    for (const row of Array.from(el('timers').children)) if (!timerIds.has(row.dataset.timerId)) row.remove();
-    for (const timer of state.timers || []) {
-      let row = Array.from(el('timers').children).find(node => node.dataset.timerId === timer.id);
-      if (!row) {
-        row = document.createElement('div');row.dataset.timerId = timer.id;
-        const label = document.createElement('span');label.className = 'timer-name';row.append(label);
-        const status = document.createElement('small');status.className = 'timer-status';status.setAttribute('role','status');row.append(status);
-        for (const action of ['start','stop','reset']) {button(row, action, 'timer', timer.id);row.lastChild.onclick = () => send({command:'timer',id:timer.id,action});}
-        const adjustment = document.createElement('input');adjustment.type = 'number';adjustment.step = 'any';adjustment.placeholder = 'Signed seconds';adjustment.setAttribute('aria-label',`Adjust ${timer.name} by seconds`);row.append(adjustment);
-        button(row,'Adjust','timer',timer.id);
-        row.lastChild.onclick = () => {
-          if (adjustment.value === '' || !Number.isFinite(adjustment.valueAsNumber)) {el('feedback').textContent = 'Enter a finite signed adjustment in seconds.';return;}
-          void send({command:'timer',id:timer.id,action:'increment',seconds:adjustment.valueAsNumber});
-        };
-        el('timers').append(row);
-      }
-      row.querySelector('.timer-name').textContent = timer.name;
-      row.querySelector('input').setAttribute('aria-label',`Adjust ${timer.name} by seconds`);
-      const run = state.timerRuns?.[timer.id];
-      if (run) {
-        const now = state.serverTimeMs;
-        const milliseconds = run.paused ? run.remaining : run.elapsed ? now - run.end : run.end - now;
-        const seconds = Math.ceil(Math.abs(milliseconds) / 1000);
-        const time = `${milliseconds < 0 ? '-' : ''}${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2,'0')}`;
-        row.querySelector('.timer-status').textContent = `${run.paused ? 'Paused' : 'Running'} · ${time}`;
-      } else row.querySelector('.timer-status').textContent = 'Not started.';
-      row.querySelectorAll('button,input').forEach(node => {node.dataset.disabled = String(!workspacePath);node.disabled = busy || !workspacePath;});
-    }
-    el('stage-layouts').replaceChildren();
-    const stageScreens = (state.outputs || []).filter(output => output.type === 'stage');
-    for (const screen of stageScreens) {
-      const label = document.createElement('label');label.textContent = `${screen.label || screen.id} `;
-      const select = document.createElement('select');select.setAttribute('aria-label',`Stage layout for ${screen.label || screen.id}`);
-      if (!screen.stageLayoutId) select.append(new Option('No layout', ''));
-      for (const layout of state.stageLayouts || []) select.append(new Option(layout.title || layout.id, layout.id));
-      select.value = screen.stageLayoutId || '';
-      select.disabled = busy || !workspacePath;select.dataset.disabled = String(!workspacePath);
-      select.onchange = () => {if (select.value) send({command:'stageLayout',screenId:screen.id,id:select.value,workspacePath});};
-      label.append(select);el('stage-layouts').append(label);
-    }
-    if (!stageScreens.length) el('stage-layouts').textContent = 'No stage screens.';
-    el('messages').replaceChildren();
-    const activeMessage = (state.messages || []).find(message => message.id === state.activeMessage?.id);
-    el('message-status').textContent = state.activeMessage ? `Showing: ${activeMessage?.title || state.activeMessage.id}` : 'No message showing.';
-    for (const message of state.messages || []) {
-      button(el('messages'),`Show ${message.title || message.id}`,'message',message.id);
-      el('messages').lastChild.onclick = () => send({command:'message',action:'show',id:message.id,workspacePath});
-    }
-    button(el('messages'),'Clear message','message',null,Boolean(state.activeMessage));
-    el('messages').lastChild.onclick = () => send({command:'message',action:'clear',workspacePath});
-    el('props').replaceChildren();
-    for (const prop of state.props || []) {
-      const active = state.livePropIds?.includes(prop.id);button(el('props'),`${active ? 'Clear' : 'Show'} ${prop.title}`, 'prop', prop.id);
-      el('props').lastChild.onclick = () => send({command:'prop',id:prop.id,action:active ? 'clear' : 'show'});
-    }
-    el('layers').replaceChildren();
-    for (const layer of new Set(Object.values(state.layers || {}).flatMap(layers => Object.keys(layers)))) {button(el('layers'),`Clear ${layer}`,'clearLayer');el('layers').lastChild.onclick = () => send({command:'clearLayer',layer});}
-    el('capture-status').textContent = state.captureStatus?.error ? `Recording error: ${state.captureStatus.error}` : state.captureStatus?.finalizing ? 'Finalizing recording…' : state.captureStatus?.active ? `Recording: ${state.captureStatus.framesWritten} frames, ${Math.floor(state.captureStatus.elapsedSeconds)} seconds` : 'Recording idle.';
-    el('capture').replaceChildren();
-    const running = state.captureStatus?.active || state.captureStatus?.finalizing;
-    for (const preset of state.recordingPresets || []) {
-      button(el('capture'),`Start ${preset.title || preset.id}`,'capture',preset.id,preset.enabled && !running);
-      el('capture').lastChild.onclick = () => send({command:'capture',action:'start',id:preset.id,workspacePath});
-    }
-    button(el('capture'),'Stop recording','capture',null,Boolean(state.captureStatus?.active));
-    el('capture').lastChild.onclick = () => send({command:'capture',action:'stop',workspacePath});
-    for (const [target,entries,command] of [['looks',state.audienceLooks,'audienceLook'],['macros',state.macros,'macro'],['clear-groups',state.clearGroups,'clearGroup']]) {
-      el(target).replaceChildren();
-      for (const entry of entries || []) {
-        button(el(target),entry.title || entry.id,command,entry.id,entry.enabled !== false);
-      }
-      if (!entries?.length) el(target).textContent = 'No available targets.';
-    }
-  } catch (error) {workspacePath = null;el('connection').textContent = `Connection failed: ${error.message}`;document.querySelectorAll('button,input').forEach(node => {node.disabled = true;node.dataset.disabled = 'true';});}
+setInterval(tick, 200);
+
+// Media
+const mediaItems = () => (S.mediaBins ?? []).flatMap(bin => bin.items);
+function renderMedia() {
+  const playing = [['media', 'Video', S.background], ['audio', 'Audio', S.audio]].map(([layer, name, state]) => ({layer, name, state, item: mediaItems().find(item => item.id === state?.id)}));
+  pane('transport', playing.map(({item, state}) => [item, state?.paused, state?.selectionId]), () => playing.map(({layer, name, state, item}) => {
+    const moves = item && item.type !== 'image' && Number.isFinite(state.selectionId);
+    const act = (action, more) => send({command: 'media', id: item.id, action, selectionId: state.selectionId, ...more});
+    const bin = layer === 'audio' && moves ? S.mediaBins.find(bin => bin.audioPlaylist && bin.items.some(entry => entry.id === item.id)) : null;
+    const tracks = bin?.items.filter(entry => entry.type === 'audio').map(entry => entry.id) ?? [], at = tracks.indexOf(item?.id);
+    const jump = (action, offset) => button(action === 'next' ? 'Next' : 'Previous', () => act(action, {playlistId: bin.id, playlistOrder: tracks}), {disabled: !tracks[at + offset]});
+    return el('div', {className: 'panel'}, el('h2', {className: 'ellipsis', textContent: item ? `${name} · ${item.title}` : name}), el('div', {},
+      moves ? [
+        el('div', {className: 'row'}, state.paused ? button('Play', () => act('play'), {className: 'primary'}) : button('Pause', () => act('pause')), button('Restart', () => act('restart')),
+          layer === 'media' ? [button('In point', () => act('inPoint')), button('Out point', () => act('outPoint'))] : null, bin ? [jump('previous', -1), jump('next', 1)] : null),
+        el('div', {className: 'seek'}, el('span', {className: 'time', id: `${layer}-at`}), el('input', {id: `${layer}-seek`, type: 'range', min: 0, max: 1, step: .001, value: 0, disabled: true, ariaLabel: `${name} position`,
+          oninput: event => { dragging = layer; const range = span(clocks[layer]); if (range) $(`${layer}-at`).textContent = time(range[0] + (range[1] - range[0]) * event.target.value); },
+          onchange: async event => { await act('seek', {position: Number(event.target.value)}); dragging = null; void readClocks(); }}), el('span', {className: 'time', id: `${layer}-end`})),
+      ] : el('p', {className: 'muted', textContent: item ? 'A still image is live' : 'Nothing is playing'})));
+  }));
+  showClocks();
+  pane('bins', [S.workspaceRevision, S.mediaBins, S.background?.id, S.audio?.id], () => {
+    const bins = (S.mediaBins ?? []).filter(bin => bin.items.length);
+    if (!bins.length) return el('p', {className: 'empty', textContent: 'No media in this workspace'});
+    return bins.map(bin => {
+      const trigger = item => send({command: 'media', id: item.id, action: 'trigger'}), pictures = bin.items.filter(item => item.type !== 'audio'), sounds = bin.items.filter(item => item.type === 'audio');
+      return el('div', {style: 'margin-bottom:12px'}, el('h2', {textContent: bin.title}),
+        pictures.length ? el('div', {className: 'grid', style: 'padding:8px 0'}, pictures.map(item => el('button', {type: 'button', className: `cue${item.id === S.background?.id ? ' live' : ''}`, onclick: () => trigger(item), data: {key: item.id}}, frame(picture('media', {id: item.id}, 360)), el('span', {className: 'caption'}, el('span', {className: 'ellipsis', textContent: item.title}))))) : null,
+        sounds.length ? el('div', {className: 'list'}, sounds.map(item => button(item.title, () => trigger(item), {className: item.id === S.audio?.id ? 'live' : '', data: {key: item.id}}))) : null);
+    });
+  });
 }
-async function poll() {await refresh();setTimeout(poll,1000);}
-void poll();
+const span = clock => { const start = clock?.inSeconds ?? 0, end = clock?.outSeconds ?? clock?.duration; return Number.isFinite(end) && end > start ? [start, end] : null; };
+function showClocks() {
+  for (const layer of ['media', 'audio']) {
+    const slider = $(`${layer}-seek`), range = span(clocks[layer]);
+    if (!slider || dragging === layer) continue;
+    slider.disabled = !range;
+    if (!range) continue;
+    slider.value = (clocks[layer].currentTime - range[0]) / (range[1] - range[0]);
+    $(`${layer}-at`).textContent = time(clocks[layer].currentTime); $(`${layer}-end`).textContent = time(range[1]);
+  }
+}
+async function readClocks() {
+  if (!S || !connected || document.hidden || document.body.dataset.view !== 'media') return;
+  try { clocks = await api('/api/v1/clock'); showClocks(); } catch { /* the connection status already shows it */ }
+}
+setInterval(readClocks, 1000);
+
+// Controls
+const panel = (name, ...content) => content.flat(9).filter(Boolean).length ? el('div', {className: 'panel'}, el('h2', {textContent: name}), el('div', {}, ...content)) : null;
+const buttons = (entries, command, on = () => false) => entries?.length ? el('div', {className: 'buttons'}, entries.map(entry => button(entry.title || entry.id, () => send({command, id: entry.id}), {disabled: entry.enabled === false, className: on(entry) ? 'on' : ''}))) : null;
+async function save(payload, keys) { if (await send(payload, 'Saved')) { for (const key of keys) delete drafts[key]; render(); } }
+function renderControls() {
+  const capture = S.captureStatus ?? {}, ticker = S.ticker, stage = S.stageMessage;
+  pane('panels', [S.timers, Object.keys(S.timerRuns ?? {}), S.messages, S.activeMessage, S.props, S.livePropIds, stage, S.outputs, S.stageLayouts, S.audienceLooks, S.activeAudienceLookId, S.macros, macros, S.clearGroups, active(), S.announcements?.slide, S.tickers, ticker && [ticker.id, ticker.paused, ticker.sourceError, ticker.generation], S.recordingPresets, capture.active, capture.finalizing, capture.error, S.timerDefinitions, S.messageDefinitions, S.workspaceRevision], () => [
+    panel('Timers', (S.timers ?? []).map(timer => el('div', {className: 'item'}, el('div', {className: 'row'}, el('span', {className: 'grow ellipsis', textContent: timer.name}), el('span', {className: 'clock time', data: {timer: timer.id}})),
+      el('div', {className: 'row'}, [['Start', 'start'], ['Stop', 'stop'], ['Reset', 'reset']].map(([name, action]) => button(name, () => send({command: 'timer', id: timer.id, action}))), [-60, 60].map(seconds => button(seconds > 0 ? '+1 min' : '−1 min', () => send({command: 'timer', id: timer.id, action: 'increment', seconds})))),
+      el('div', {className: 'fields'}, field(`adjust-${timer.id}`, '', {type: 'number', step: 'any', placeholder: 'Seconds to add or subtract', ariaLabel: `Adjust ${timer.name} by seconds`}), button('Adjust', () => { const seconds = Number(drafts[`adjust-${timer.id}`]); if (!drafts[`adjust-${timer.id}`] || !Number.isFinite(seconds)) return toast('Enter a number of seconds.', true); void send({command: 'timer', id: timer.id, action: 'increment', seconds}); }))))),
+    panel('Clear', clearButtons(), buttons(S.clearGroups, 'clearGroup')),
+    panel('Messages', (S.messages ?? []).length ? [el('div', {className: 'buttons'}, S.messages.map(message => button(message.title || message.id, () => send({command: 'message', action: 'show', id: message.id}), {className: message.id === S.activeMessage?.id ? 'on' : ''}))), button('Clear message', () => send({command: 'message', action: 'clear'}), {disabled: !S.activeMessage})] : null),
+    panel('Props', (S.props ?? []).length ? el('div', {className: 'grid', style: '--thumb:130px;padding:0'}, S.props.map(prop => { const on = S.livePropIds?.includes(prop.id); return el('button', {type: 'button', className: `cue${on ? ' live' : ''}`, ariaPressed: String(Boolean(on)), onclick: () => send({command: 'prop', id: prop.id, action: on ? 'clear' : 'show'})}, frame(picture('props', {id: prop.id}, 300)), el('span', {className: 'caption'}, el('span', {className: 'ellipsis', textContent: prop.title}))); })) : null),
+    panel('Looks', buttons(S.audienceLooks, 'audienceLook', look => look.id === S.activeAudienceLookId)),
+    panel('Macros', buttons(S.macros, 'macro'), macros.map(run => el('div', {className: 'muted', textContent: `${run.title}: ${run.state}`}))),
+    stage ? panel('Stage message', field('stage', stage.text, {type: 'text', ariaLabel: 'Stage message'}), el('div', {className: 'row'}, button('Show', async () => { const text = drafts.stage ?? stage.text; if (text !== stage.text && !await send({command: 'stageMessage', action: 'edit', text})) return; delete drafts.stage; await send({command: 'stageMessage', action: 'show'}); }, {className: 'primary'}), button('Save text', () => save({command: 'stageMessage', action: 'edit', text: drafts.stage ?? stage.text}, ['stage'])), button('Hide', () => send({command: 'stageMessage', action: 'hide'})), button('Clear', () => send({command: 'stageMessage', action: 'clear'}))), el('span', {className: 'muted', textContent: {shown: 'Visible', visible: 'Visible', hidden: 'Hidden', cleared: 'Not visible'}[stage.state] ?? stage.state})) : null,
+    panel('Stage screens', screens().filter(screen => screen.type === 'stage').map(screen => el('div', {className: 'item'}, screen.stageLayoutId ? frame(picture('stageLayouts', {id: screen.stageLayoutId}, 480)) : null, el('label', {className: 'row'}, el('span', {className: 'grow', textContent: screen.label}), el('select', {data: {key: `layout-${screen.id}`}, onchange: event => event.target.value && send({command: 'stageLayout', screenId: screen.id, id: event.target.value})}, screen.stageLayoutId ? null : el('option', {value: '', textContent: 'No layout'}), (S.stageLayouts ?? []).map(entry => el('option', {value: entry.id, textContent: entry.title, selected: entry.id === screen.stageLayoutId}))))))),
+    S.announcements?.slide ? panel('Announcement', el('div', {className: 'row'}, [['Previous', 'previous'], ['Next', 'next'], ['Play', 'play'], ['Pause', 'pause']].map(([name, action]) => button(name, () => send({command: 'announcement', action}))))) : null,
+    panel('Tickers', (S.tickers ?? []).length ? el('div', {className: 'buttons'}, S.tickers.map(entry => button(entry.title, () => send({command: 'ticker', type: 'play', id: entry.id}), {className: entry.id === ticker?.id ? 'on' : ''}))) : null,
+      ticker ? [ticker.sourceError ? el('p', {textContent: ticker.sourceError}) : null, el('div', {className: 'row'}, [ticker.paused ? ['Resume', 'resume'] : ['Pause', 'pause'], ['Clear', 'clear']].map(([name, type]) => button(name, () => send({command: 'ticker', type, generation: ticker.generation})))),
+        el('div', {className: 'fields'}, field('ticker', '0', {type: 'number', min: 0, max: 86400, step: .1, ariaLabel: 'Ticker position in seconds'}), button('Go to', () => { const seconds = Number(drafts.ticker ?? 0); if (!(seconds >= 0 && seconds <= 86400)) return toast('Enter 0 to 86400 seconds.', true); void send({command: 'ticker', type: 'seek', generation: ticker.generation, seconds}); }))] : null),
+    panel('Recording', (S.recordingPresets ?? []).length || capture.active ? [el('p', {id: 'capture', className: 'muted'}), el('div', {className: 'row'}, (S.recordingPresets ?? []).map(preset => button(`Record ${preset.title}`, () => send({command: 'capture', action: 'start', id: preset.id}), {disabled: !preset.enabled || capture.active || capture.finalizing})), button('Stop', () => send({command: 'capture', action: 'stop'}), {disabled: !capture.active, className: capture.active ? 'danger' : ''}))] : null),
+    definitions('Edit timers', S.timerDefinitions, timer => {
+      const keys = ['name', 'duration', 'overrun'].map(part => `${part}-${timer.id}`);
+      return [field(keys[0], timer.name, {type: 'text', ariaLabel: 'Timer name'}), timer.durationEditable ? field(keys[1], String(timer.durationSeconds), {type: 'number', min: 0, max: 359999, step: 1, ariaLabel: `Duration of ${timer.name} in seconds`}) : null,
+        el('label', {className: 'row'}, field(keys[2], timer.allowsOverrun, {type: 'checkbox'}), 'Allow overrun'), button('Save', () => {
+          const patch = {}, name = (drafts[keys[0]] ?? timer.name).trim(), seconds = Number(drafts[keys[1]] ?? timer.durationSeconds), overrun = drafts[keys[2]] ?? timer.allowsOverrun;
+          if (!name) return toast('A timer name is required.', true);
+          if (timer.durationEditable && !(seconds >= 0 && seconds <= 359999 && drafts[keys[1]] !== '')) return toast('The duration must be 0 to 359999 seconds.', true);
+          if (name !== timer.name) patch.name = name;
+          if (timer.durationEditable && seconds !== timer.durationSeconds) patch.durationSeconds = seconds;
+          if (overrun !== timer.allowsOverrun) patch.allowsOverrun = overrun;
+          if (Object.keys(patch).length) void save({command: 'timerDefinition', id: timer.id, patch}, keys);
+        })];
+    }),
+    definitions('Edit messages', S.messageDefinitions, message => {
+      const text = `text-${message.id}`, tokens = message.textTokens.map(name => [name, `token-${message.id}-${name}`]);
+      return [el('h3', {textContent: message.title || message.id}), field(text, message.text, {type: 'text', ariaLabel: 'Message text'}), tokens.map(([name, key]) => el('label', {className: 'fields'}, field(key, message.tokenValues[name] ?? '', {type: 'text'}), name)), button('Save', () => {
+        const payload = {command: 'messageDefinition', id: message.id}, values = Object.fromEntries(tokens.filter(([name, key]) => drafts[key] !== undefined && drafts[key] !== (message.tokenValues[name] ?? '')).map(([name, key]) => [name, drafts[key]]));
+        if (drafts[text] !== undefined && !drafts[text].trim()) return toast('Message text is required.', true);
+        if (drafts[text] !== undefined && drafts[text] !== message.text) payload.text = drafts[text];
+        if (Object.keys(values).length) payload.tokenValues = values;
+        if (payload.text !== undefined || payload.tokenValues) void save(payload, [text, ...tokens.map(([, key]) => key)]);
+      })];
+    }),
+  ]);
+  if ($('capture')) $('capture').textContent = capture.error ? `Recording failed: ${capture.error}` : capture.finalizing ? 'Finishing the recording…' : capture.active ? `Recording · ${time(capture.elapsedSeconds)}` : 'Not recording';
+}
+const unfolded = new Set();
+function definitions(name, entries, build) {
+  if (!entries?.length) return null;
+  return el('details', {className: 'panel', open: unfolded.has(name), ontoggle: event => unfolded[event.target.open ? 'add' : 'delete'](name)}, el('summary', {textContent: name}), el('div', {}, entries.map(entry => el('div', {className: 'item'}, build(entry)))));
+}
+
+// Status
+function render() {
+  if (!S) return;
+  const view = document.body.dataset.view;
+  $('title').textContent = S.presentation?.title || 'Nothing is live';
+  if (view === 'show') { renderList(); renderSlides(); }
+  if (view === 'show' || view === 'live') renderLive();
+  if (view === 'media') renderMedia();
+  if (view === 'controls') renderControls();
+  tick();
+}
+function accept(status) {
+  const was = S && liveTarget(), workspace = S?.workspacePath;
+  // A restarted Orbit counts its revisions from zero again.
+  if (!connected) load = Date.now();
+  status.workspaceRevision = `${load}-${status.workspaceRevision ?? 0}`;
+  S = status; clockOffset = status.serverTimeMs - Date.now(); connected = true;
+  if (workspace !== status.workspacePath) { picked = null; for (const key of Object.keys(drafts)) delete drafts[key]; }
+  // The slides follow the live presentation until someone looks at another one.
+  const live = liveTarget();
+  if (live && (!picked || (same(picked, was) && !same(live, was)))) { picked = live; if (!was) { kind = live.kind; } }
+  if (!picked) { const first = allPresentations()[0]; if (first) picked = {kind: 'library', list: first.library.id, id: first.item.id}; }
+  $('dot').className = status.controlsError ? 'bad' : 'ok';
+  $('connection').textContent = status.controlsError || (status.workspacePath ? S.currentSlide ? `Slide ${S.presentation?.slideIndex ?? '–'} of ${S.presentation?.slideCount ?? '–'}` : 'Connected' : 'No active workspace');
+  render();
+}
+function lost(text) { connected = false; $('dot').className = 'bad'; $('connection').textContent = text; }
+let events, polling = false;
+function listen() {
+  events?.close();
+  events = new EventSource('/api/v1/events');
+  events.addEventListener('status', event => accept(JSON.parse(event.data)));
+  events.onerror = () => { lost('Reconnecting…'); if (events.readyState === EventSource.CLOSED) void poll(); };
+}
+// Orbit serves a few event streams at a time; any other browser asks for the status itself.
+async function poll() {
+  if (polling) return;
+  polling = true;
+  for (let count = 0; count < 30; count++) {
+    try { accept(await api('/api/v1/status')); } catch { lost('Orbit does not answer'); }
+    await new Promise(resolve => setTimeout(resolve, 1000));
+  }
+  polling = false; listen();
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !polling && events.readyState === EventSource.CLOSED) listen(); });
+if (store('thumb')) document.documentElement.style.setProperty('--thumb', `${store('thumb')}px`);
+open(views[store('view')] ? store('view') : 'show');
+listen();
 </script>
+</body>
 </html>

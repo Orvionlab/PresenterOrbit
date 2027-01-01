@@ -35,7 +35,7 @@ pub(super) mod media_metadata;
 mod overlays;
 
 #[path = "remote_modern_thumbnail.rs"]
-pub(super) mod thumbnail;
+pub(in super::super) mod thumbnail;
 #[path = "remote_modern_timeline.rs"]
 mod timeline;
 

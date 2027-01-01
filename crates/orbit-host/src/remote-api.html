@@ -230,7 +230,7 @@ function operationBody(details, path, method, operation) {
     const {enum: options, default: initial, type, minimum, maximum} = param.schema;
     let field;
     if (options) field = el('select', {}, ...options.map(value => el('option', {value, textContent: value})));
-    else if (listed(param.name)) field = el('select');
+    else if (param.in === 'path' && listed(param.name)) field = el('select');
     else field = el('input', type === 'string' ? {type: 'text'} : {type: 'number', value: initial, min: minimum ?? '', max: maximum ?? ''});
     fields[param.name] = field;
     values[param.name] = field.value;
