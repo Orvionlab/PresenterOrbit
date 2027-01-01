@@ -136,6 +136,21 @@ pub(crate) fn share_action(app: &Host, workspace: &str, action: &Value) -> Resul
     Ok(())
 }
 
+/// Repeats a clear of the web remote or the HTTP API on the linked computers.
+pub(crate) fn share_clear(app: &Host, layer: &str) -> Result<(), String> {
+    let path = app
+        .state::<AppState>()
+        .active_workspace
+        .lock()
+        .map_err(|_| "Workspace state is unavailable.")?
+        .clone()
+        .ok_or("An active workspace is required.")?;
+    let path = path
+        .to_str()
+        .ok_or("Workspace path must be valid Unicode for Network Link.")?;
+    share_action(app, path, &json!({"type":"clear","targetLayer":layer}))
+}
+
 fn can_send(state: &AppState) -> Result<bool, String> {
     Ok(state
         .network_link

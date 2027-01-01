@@ -182,6 +182,24 @@ fn map_show_control(
             }
             Ok(json!({"command":"announcement","workspacePath":workspace_path,"action":action}))
         }
+        NetworkLinkShowControl::Clear => {
+            if values.is_some() || (action != "group" && index.is_some()) {
+                return Err("Network Link clear accepts only the index of a clear group.".into());
+            }
+            match action {
+                "all" => Ok(json!({"command":"clearAll","workspacePath":workspace_path})),
+                "group" => {
+                    let group = indexed(workspace, "clearGroups", index, "clear group")?;
+                    let id = target_id(group, "clear group")?;
+                    Ok(json!({"command":"clearGroup","workspacePath":workspace_path,"id":id}))
+                }
+                "slide" | "media" | "music" | "props" | "messages" | "announcements"
+                | "videoInput" => Ok(
+                    json!({"command":"clearLayer","workspacePath":workspace_path,"layer":action}),
+                ),
+                _ => Err("Unsupported Network Link clear action.".into()),
+            }
+        }
         NetworkLinkShowControl::StageLayout => {
             let layout = indexed(workspace, "stageLayouts", index, "stage layout")?;
             let id = target_id(layout, "stage layout")?;

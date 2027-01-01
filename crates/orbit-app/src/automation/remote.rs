@@ -245,6 +245,9 @@ fn dispatch(runtime: &Runtime, request: &Value, cx: &mut App) {
     }
     match action(&runtime.content.read(cx).workspace, request) {
         Ok(action) => {
+            if command == "clearGroup" && request["linked"] != true {
+                crate::cues::actions::share_action(runtime, action.clone(), cx);
+            }
             let (runtime, request) = (runtime.clone(), request.clone());
             super::run_reporting(&runtime.clone(), vec![action], 0, cx, move |result, cx| {
                 report(&runtime, &request, result, cx)

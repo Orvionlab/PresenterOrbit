@@ -653,7 +653,7 @@ pub(crate) fn edit_native(
     cx: &mut App,
     edit: impl FnOnce(&mut Value) -> Result<(), String> + Send + 'static,
 ) {
-    edit_live(runtime, cx, false, edit);
+    edit_live(runtime, cx, false, None, edit);
 }
 
 pub(crate) fn edit_native_before_save(
@@ -661,32 +661,48 @@ pub(crate) fn edit_native_before_save(
     cx: &mut App,
     edit: impl FnOnce(&mut Value) -> Result<(), String> + Send + 'static,
 ) {
-    edit_live(runtime, cx, true, edit);
+    edit_live(runtime, cx, true, None, edit);
 }
 
 fn edit_live(
     runtime: &Runtime,
     cx: &mut App,
     before_save: bool,
+    shared: Option<Value>,
     edit: impl FnOnce(&mut Value) -> Result<(), String> + Send + 'static,
 ) {
     let path = runtime.content.read(cx).workspace_path.clone();
     let expected = path.clone();
-    let host = runtime.host.clone();
+    let (host, lanes) = (runtime.host.clone(), runtime.lanes.clone());
+    let execute = move || {
+        let response = if before_save {
+            host.edit_operator_output_before_save(&expected, edit)?
+        } else {
+            host.edit_operator_output(&expected, edit)?
+        };
+        // Queued here, so the linked computers get a slide and its clear in the order they ran.
+        let sent = shared.map(|action| {
+            let scope = expected.clone();
+            lanes.command(&expected, move || {
+                host.share_action(&scope, &action).map(|()| Value::Null)
+            })
+        });
+        Ok((response, sent))
+    };
     let answer = if before_save {
-        runtime
-            .lanes
-            .operator(move || host.edit_operator_output_before_save(&expected, edit))
+        runtime.lanes.operator(execute)
     } else {
-        runtime
-            .lanes
-            .command(&path, move || host.edit_operator_output(&expected, edit))
+        runtime.lanes.task(&path, execute)
     };
     let runtime = runtime.clone();
     cx.spawn(async move |cx| {
         let result = answer
             .await
             .unwrap_or_else(|_| Err("The output command worker stopped.".into()));
+        let (result, sent) = match result {
+            Ok((response, sent)) => (Ok(response), sent),
+            Err(failure) => (Err(failure), None),
+        };
         cx.update(|cx| {
             if runtime.content.read(cx).workspace_path != path {
                 return;
@@ -696,13 +712,36 @@ fn edit_live(
                 Err(failure) => error(&runtime, cx, failure),
             }
         });
+        if let Some(sent) = sent {
+            let result = sent
+                .await
+                .unwrap_or_else(|_| Err("The output command worker stopped.".into()));
+            if let Err(failure) = result {
+                cx.update(|cx| error(&runtime, cx, failure));
+            }
+        }
     })
     .detach();
 }
 
+/// An operator's clear, unless a linked computer asked for it.
+fn shared_clear(action: Value, cx: &App) -> Option<Value> {
+    (!crate::automation::announcements::linked(cx)).then_some(action)
+}
+
 pub fn clear(runtime: &Runtime, layer: &str, cx: &mut App) {
+    let shared = shared_clear(json!({"type":"clear","targetLayer":layer}), cx);
+    clear_layer(runtime, layer, shared, cx);
+}
+
+/// Takes a slide off air because its presentation is gone; the linked computers keep theirs.
+pub fn clear_removed_slide(runtime: &Runtime, cx: &mut App) {
+    clear_layer(runtime, "slide", None, cx);
+}
+
+fn clear_layer(runtime: &Runtime, layer: &str, shared: Option<Value>, cx: &mut App) {
     if layer == "announcements" {
-        edit_live(runtime, cx, true, |live| {
+        edit_live(runtime, cx, true, shared, |live| {
             live["announcements"] = Value::Null;
             Ok(())
         });
@@ -710,7 +749,7 @@ pub fn clear(runtime: &Runtime, layer: &str, cx: &mut App) {
     }
     if layer == "props" {
         let layer_name = layer.to_string();
-        edit_live(runtime, cx, true, move |live| {
+        edit_live(runtime, cx, true, shared, move |live| {
             clear_patch(live, &layer_name);
             Ok(())
         });
@@ -737,7 +776,7 @@ pub fn clear(runtime: &Runtime, layer: &str, cx: &mut App) {
         runtime.lanes.cancel_pending_cues();
     }
     let layer = layer.to_string();
-    edit_live(runtime, cx, true, move |live| {
+    edit_live(runtime, cx, true, shared, move |live| {
         clear_patch(live, &layer);
         if layer == "slide" {
             live["presentationNextAnchor"] = Value::Null;
@@ -762,7 +801,8 @@ pub fn clear_group(runtime: &Runtime, id: &str, cx: &mut App) {
     if orbit_host::clear_groups::clears_presentation(&group) {
         runtime.lanes.cancel_pending_cues();
     }
-    edit_live(runtime, cx, true, move |live| {
+    let shared = shared_clear(json!({"type":"clear-group","targetId":id}), cx);
+    edit_live(runtime, cx, true, shared, move |live| {
         if all {
             orbit_host::clear_groups::apply_all(live, &group)
         } else {
@@ -857,7 +897,7 @@ pub fn drop_media(runtime: &Runtime, item_id: &str, operation: Value, cx: &mut A
     cx.spawn(async move |cx| {
         if saved.await {
             cx.update(|cx| {
-                edit_live(&runtime, cx, false, move |live| {
+                edit_live(&runtime, cx, false, None, move |live| {
                     orbit_host::show_live_slide_media(live, &item, &operation)
                 });
             });

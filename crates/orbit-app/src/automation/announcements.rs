@@ -718,10 +718,7 @@ impl Render for Announcements {
                             )
                             .variant(secondary)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.runtime.output.update(cx, |output, cx| {
-                                    output.edit_live(|live| live["announcements"] = Value::Null);
-                                    cx.notify();
-                                });
+                                crate::cues::actions::clear(&this.runtime, "announcements", cx);
                             })),
                         ),
                 );

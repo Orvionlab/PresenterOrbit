@@ -376,6 +376,7 @@ impl RemoteStatusHandle {
                         | "playlistCue"
                         | "announcement"
                         | "timelineAction"
+                        | "clearGroup"
                 )
             })
             .ok_or("Unsupported Network Link renderer command.")?;
@@ -1681,6 +1682,12 @@ fn execute_command(
                     || command == "timelineTransport" && result["patch"]["liveSlide"].is_object()
                 {
                     if let Err(error) = crate::network_link_commands::share_live_slide(app) {
+                        result["linkError"] = json!(error);
+                    }
+                }
+                if result["ok"] == true && matches!(command, "clearAll" | "clearLayer") {
+                    let layer = payload["layer"].as_str().unwrap_or("all");
+                    if let Err(error) = crate::network_link_commands::share_clear(app, layer) {
                         result["linkError"] = json!(error);
                     }
                 }

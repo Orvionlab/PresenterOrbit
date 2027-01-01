@@ -693,7 +693,7 @@ impl Runtime {
                     .as_str()
                     .is_some_and(|id| !self.content.read(cx).items.contains(id))
             {
-                crate::cues::actions::clear(self, "slide", cx);
+                crate::cues::actions::clear_removed_slide(self, cx);
             }
         });
     }

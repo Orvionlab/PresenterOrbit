@@ -65,6 +65,7 @@ pub enum NetworkLinkShowControl {
     Message,
     StageLayout,
     Announcement,
+    Clear,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -787,6 +788,11 @@ fn requires_control_ack(cue: &NetworkLinkCue) -> bool {
             action,
             ..
         } => action == "configure",
+        NetworkLinkCue::ShowControl {
+            control: NetworkLinkShowControl::Clear,
+            action,
+            ..
+        } => action == "group",
         _ => false,
     }
 }
@@ -1140,6 +1146,7 @@ pub fn receive_and_apply(app: &Host, body: &[u8]) -> Result<Value, String> {
                 | "messageDefinition"
                 | "announcement"
                 | "timelineAction"
+                | "clearGroup"
         ) {
         state
             .remote_status
@@ -1175,6 +1182,11 @@ pub fn receive_and_apply(app: &Host, body: &[u8]) -> Result<Value, String> {
         && result.get("status").and_then(Value::as_str) == Some("unchanged")
     {
         result["status"] = json!("applied");
+    }
+    // The sender only reads the outcome. A patch with a whole presentation is over its response limit, which
+    // would count as a failed delivery and drop the commands queued behind it.
+    if let Some(result) = result.as_object_mut() {
+        result.remove("patch");
     }
     let forwarded = state
         .network_link

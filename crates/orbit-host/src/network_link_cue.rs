@@ -76,6 +76,12 @@ pub(crate) fn action(
                 json!({"type":"showControl","control":"message","action":"clear"}),
             ))
         }
+        Some("clear") => {
+            return Ok(Some(
+                json!({"type":"showControl","control":"clear","action":action["targetLayer"]}),
+            ))
+        }
+        Some("clear-group") => ("clear", "clearGroups"),
         Some("media") => return media(workspace, action).map(Some),
         _ => return Ok(None),
     };
@@ -88,6 +94,16 @@ pub(crate) fn action(
         .ok_or_else(|| format!("Network Link {control} position is unavailable."))?;
     let (operation, values) = match control {
         "macro" => ("trigger", None),
+        "clear" => {
+            let groups = workspace[field].as_array().map(Vec::as_slice);
+            // Every computer has its own Clear All, wherever it is in the list.
+            if crate::clear_groups::builtin(groups.unwrap_or_default()) == Some(target) {
+                return Ok(Some(
+                    json!({"type":"showControl","control":"clear","action":"all"}),
+                ));
+            }
+            ("group", None)
+        }
         "timer" => (action["value"].as_str().unwrap_or("start"), None),
         "prop" => (
             action["value"].as_str().unwrap_or("show"),
