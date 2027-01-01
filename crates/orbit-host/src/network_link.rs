@@ -883,9 +883,8 @@ fn map_playlist_cue(
         .and_then(Value::as_array)
         .and_then(|items| items.get(entry_index as usize))
         .ok_or("Network Link playlist entry index is unavailable.")?;
-    if entry.get("type").and_then(Value::as_str) != Some("presentation") {
-        return Err("Network Link cue targets a non-presentation playlist entry.".into());
-    }
+    let presentation_id = crate::remote_cues::entry_presentation_id(entry)
+        .ok_or("Network Link cue targets a playlist entry without a presentation.")?;
     let entry_id = entry["id"]
         .as_str()
         .filter(|id| !id.is_empty())
@@ -897,23 +896,25 @@ fn map_playlist_cue(
     let item = workspace
         .get("library")
         .and_then(Value::as_array)
-        .and_then(|items| items.iter().find(|item| item["id"] == entry["itemId"]))
+        .and_then(|items| items.iter().find(|item| item["id"] == presentation_id))
         .ok_or("Network Link presentation is unavailable.")?;
     let item_id = item["id"]
         .as_str()
         .filter(|id| !id.is_empty())
         .ok_or("Network Link presentation identity is invalid.")?;
     let mut selected = item.clone();
-    if let Some(arrangement_id) = entry.get("arrangementId").and_then(Value::as_str) {
-        if !item["arrangements"].as_array().is_some_and(|arrangements| {
+    // The sender counts slides in Master when the entry has no arrangement, as the operator sees them.
+    let arrangement_id = entry["arrangementId"].as_str().unwrap_or_default();
+    if !arrangement_id.is_empty()
+        && !item["arrangements"].as_array().is_some_and(|arrangements| {
             arrangements
                 .iter()
                 .any(|arrangement| arrangement["id"].as_str() == Some(arrangement_id))
-        }) {
-            return Err("Network Link playlist arrangement is unavailable.".into());
-        }
-        selected["selectedArrangementId"] = json!(arrangement_id);
+        })
+    {
+        return Err("Network Link playlist arrangement is unavailable.".into());
     }
+    selected["selectedArrangementId"] = json!(arrangement_id);
     let slides =
         crate::output_arrangement::resolve_live_arrangement_slides(&selected, None, Some(entry_id))
             .ok_or("Network Link playlist arrangement is unavailable.")?;
@@ -1079,6 +1080,8 @@ pub fn receive_and_apply(app: &Host, body: &[u8]) -> Result<Value, String> {
         state
             .remote_status
             .dispatch_network_link_command(app, &payload)
+    } else if command == "playlistCue" {
+        crate::remote_controls::execute(app, state, "operatorPlaylistCue", &payload)
     } else {
         crate::execute_native_remote_command(app, command, &payload)
     };
