@@ -1,0 +1,523 @@
+{
+  "openapi": "3.0.3",
+  "info": {"title": "Presenter Orbit API", "version": "1.0", "description": "Control Presenter Orbit and read its live state. The /v1 commands follow the ProPresenter API; Orbit has most of its live commands, but none that edit a workspace."},
+  "servers": [{"url": "http://localhost:48321"}],
+  "tags": [
+    {"name": "Slides", "description": "Show slides and presentations on the live output"},
+    {"name": "Presentations", "description": "Read and select presentations"},
+    {"name": "Playlists", "description": "Read, select and start playlists"},
+    {"name": "Announcements", "description": "Control the running announcement"},
+    {"name": "Timeline", "description": "Play presentations on their timeline"},
+    {"name": "Clear", "description": "Clear layers of the live output"},
+    {"name": "Macros", "description": "Run macros"},
+    {"name": "Looks and masks", "description": "Audience looks and masks"},
+    {"name": "Timers", "description": "Read and control timers"},
+    {"name": "Messages", "description": "Show and hide messages"},
+    {"name": "Props", "description": "Show and hide props"},
+    {"name": "Stage", "description": "Stage message and layouts"},
+    {"name": "Screens", "description": "Turn outputs on or off"},
+    {"name": "Audio", "description": "Audio playlists"},
+    {"name": "Media", "description": "Images, videos and video inputs"},
+    {"name": "Transport", "description": "The clock of the live video (presentation) or audio"},
+    {"name": "Recording", "description": "Recording and streaming"},
+    {"name": "System", "description": "Version of Orbit"},
+    {"name": "Orbit API", "description": "For your own integrations, with the password of Orbit connections"}
+  ],
+  "paths": {
+    "/v1/trigger/{direction}": {
+      "get": {"tags": ["Slides"], "summary": "Next or previous slide. After the last slide it continues with the next playlist entry", "parameters": [{"name": "direction", "in": "path", "required": true, "schema": {"type": "string", "enum": ["next", "previous"]}}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/presentation/active/{direction}/trigger": {
+      "get": {"tags": ["Slides"], "summary": "Next or previous slide of the live presentation", "parameters": [{"name": "direction", "in": "path", "required": true, "schema": {"type": "string", "enum": ["next", "previous"]}}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/presentation/active/trigger": {
+      "get": {"tags": ["Slides"], "summary": "Start the live presentation again", "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/presentation/active/{slide}/trigger": {
+      "get": {"tags": ["Slides"], "summary": "Show a slide of the live presentation", "parameters": [{"$ref": "#/components/parameters/slide"}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/presentation/active/group/{slideGroup}/trigger": {
+      "get": {"tags": ["Slides"], "summary": "Show a group of the live presentation", "parameters": [{"$ref": "#/components/parameters/slideGroup"}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/presentation/focused/trigger": {
+      "get": {"tags": ["Slides"], "summary": "Start the selected presentation", "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/presentation/focused/{slide}/trigger": {
+      "get": {"tags": ["Slides"], "summary": "Show a slide of the selected presentation", "parameters": [{"$ref": "#/components/parameters/slide"}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/presentation/focused/group/{slideGroup}/trigger": {
+      "get": {"tags": ["Slides"], "summary": "Show a group of the selected presentation", "parameters": [{"$ref": "#/components/parameters/slideGroup"}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/presentation/{presentation}/trigger": {
+      "get": {"tags": ["Slides"], "summary": "Start a presentation", "parameters": [{"$ref": "#/components/parameters/presentation"}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/presentation/{presentation}/{slide}/trigger": {
+      "get": {"tags": ["Slides"], "summary": "Show a slide of a presentation", "parameters": [{"$ref": "#/components/parameters/presentation"}, {"$ref": "#/components/parameters/slide"}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/presentation/focused/{direction}/trigger": {
+      "get": {"tags": ["Slides"], "summary": "Next or previous slide of the selected presentation", "parameters": [{"name": "direction", "in": "path", "required": true, "schema": {"type": "string", "enum": ["next", "previous"]}}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/presentation/{presentation}/{direction}/trigger": {
+      "get": {"tags": ["Slides"], "summary": "Next or previous slide of a presentation. Next starts one that is not live", "parameters": [{"$ref": "#/components/parameters/presentation"}, {"name": "direction", "in": "path", "required": true, "schema": {"type": "string", "enum": ["next", "previous"]}}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/presentation/{presentation}/group/{slideGroup}/trigger": {
+      "get": {"tags": ["Slides"], "summary": "Show a group of a presentation", "parameters": [{"$ref": "#/components/parameters/presentation"}, {"$ref": "#/components/parameters/slideGroup"}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/library/{library}/{presentation}/trigger": {
+      "get": {"tags": ["Slides"], "summary": "Start a presentation from a library", "parameters": [{"$ref": "#/components/parameters/library"}, {"$ref": "#/components/parameters/presentation"}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/library/{library}/{presentation}/{slide}/trigger": {
+      "get": {"tags": ["Slides"], "summary": "Show a slide of a presentation from a library", "parameters": [{"$ref": "#/components/parameters/library"}, {"$ref": "#/components/parameters/presentation"}, {"$ref": "#/components/parameters/slide"}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/status/slide": {
+      "get": {"tags": ["Slides"], "summary": "Text and notes of the current and next slide", "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/libraries": {
+      "get": {"tags": ["Presentations"], "summary": "All libraries", "x-live": true, "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/library/{library}": {
+      "get": {"tags": ["Presentations"], "summary": "Presentations in a library", "x-live": true, "parameters": [{"$ref": "#/components/parameters/library"}], "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/presentation/{presentation}": {
+      "get": {"tags": ["Presentations"], "summary": "Slides and details of a presentation", "x-live": true, "parameters": [{"$ref": "#/components/parameters/presentation"}], "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/presentation/active": {
+      "get": {"tags": ["Presentations"], "summary": "Live presentation", "x-live": true, "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/presentation/focused": {
+      "get": {"tags": ["Presentations"], "summary": "Selected presentation", "x-live": true, "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/presentation/slide_index": {
+      "get": {"tags": ["Presentations"], "summary": "Number of the live slide", "x-live": true, "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/presentation/active/focus": {
+      "get": {"tags": ["Presentations"], "summary": "Select the live presentation", "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/presentation/{direction}/focus": {
+      "get": {"tags": ["Presentations"], "summary": "Select the next or previous presentation", "parameters": [{"name": "direction", "in": "path", "required": true, "schema": {"type": "string", "enum": ["next", "previous"]}}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/presentation/{presentation}/focus": {
+      "get": {"tags": ["Presentations"], "summary": "Select a presentation", "parameters": [{"$ref": "#/components/parameters/presentation"}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/presentation/active/thumbnail/{slide}": {
+      "get": {"tags": ["Presentations"], "summary": "Image of a slide of the live presentation", "parameters": [{"$ref": "#/components/parameters/slide"}, {"$ref": "#/components/parameters/quality"}, {"$ref": "#/components/parameters/thumbnail_type"}], "responses": {"200": {"$ref": "#/components/responses/Image"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/presentation/focused/thumbnail/{slide}": {
+      "get": {"tags": ["Presentations"], "summary": "Image of a slide of the selected presentation", "parameters": [{"$ref": "#/components/parameters/slide"}, {"$ref": "#/components/parameters/quality"}, {"$ref": "#/components/parameters/thumbnail_type"}], "responses": {"200": {"$ref": "#/components/responses/Image"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/presentation/{presentation}/thumbnail/{slide}": {
+      "get": {"tags": ["Presentations"], "summary": "Image of a slide", "parameters": [{"$ref": "#/components/parameters/presentation"}, {"$ref": "#/components/parameters/slide"}, {"$ref": "#/components/parameters/quality"}, {"$ref": "#/components/parameters/thumbnail_type"}], "responses": {"200": {"$ref": "#/components/responses/Image"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/groups": {
+      "get": {"tags": ["Presentations"], "summary": "All slide groups", "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/playlists": {
+      "get": {"tags": ["Playlists"], "summary": "All playlists and folders", "x-live": true, "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/playlist/{playlist}": {
+      "get": {"tags": ["Playlists"], "summary": "Entries of a playlist", "x-live": true, "parameters": [{"$ref": "#/components/parameters/playlist"}], "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/playlist/active": {
+      "get": {"tags": ["Playlists"], "summary": "Live playlist", "x-live": true, "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/playlist/focused": {
+      "get": {"tags": ["Playlists"], "summary": "Selected playlist", "x-live": true, "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/playlist/focused/{direction}": {
+      "get": {"tags": ["Playlists"], "summary": "Entry that next or previous starts", "parameters": [{"name": "direction", "in": "path", "required": true, "schema": {"type": "string", "enum": ["next", "previous"]}}], "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/playlist/{playlist}/trigger": {
+      "get": {"tags": ["Playlists"], "summary": "Start the first entry", "parameters": [{"$ref": "#/components/parameters/playlist"}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/playlist/{playlist}/{direction}/trigger": {
+      "get": {"tags": ["Playlists"], "summary": "Start the next or previous entry", "parameters": [{"$ref": "#/components/parameters/playlist"}, {"name": "direction", "in": "path", "required": true, "schema": {"type": "string", "enum": ["next", "previous"]}}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/playlist/{playlist}/{entry}/trigger": {
+      "get": {"tags": ["Playlists"], "summary": "Start an entry", "parameters": [{"$ref": "#/components/parameters/playlist"}, {"$ref": "#/components/parameters/entry"}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/playlist/{playlist}/{entry}/{slide}/trigger": {
+      "get": {"tags": ["Playlists"], "summary": "Show a slide of an entry", "parameters": [{"$ref": "#/components/parameters/playlist"}, {"$ref": "#/components/parameters/entry"}, {"$ref": "#/components/parameters/slide"}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/playlist/focused/trigger": {
+      "get": {"tags": ["Playlists"], "summary": "Start the first entry of the selected playlist", "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/playlist/focused/{direction}/trigger": {
+      "get": {"tags": ["Playlists"], "summary": "Start the next or previous entry of the selected playlist", "parameters": [{"name": "direction", "in": "path", "required": true, "schema": {"type": "string", "enum": ["next", "previous"]}}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/playlist/focused/{entry}/trigger": {
+      "get": {"tags": ["Playlists"], "summary": "Start an entry of the selected playlist", "parameters": [{"$ref": "#/components/parameters/entry"}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/playlist/focused/{entry}/{slide}/trigger": {
+      "get": {"tags": ["Playlists"], "summary": "Show a slide of an entry of the selected playlist", "parameters": [{"$ref": "#/components/parameters/entry"}, {"$ref": "#/components/parameters/slide"}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/playlist/active/presentation/{entry}/trigger": {
+      "get": {"tags": ["Playlists"], "summary": "Start an entry of the live playlist", "parameters": [{"$ref": "#/components/parameters/entry"}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/playlist/active/presentation/trigger": {
+      "get": {"tags": ["Playlists"], "summary": "Start the first entry of the live playlist", "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/playlist/active/presentation/{entry}/{slide}/trigger": {
+      "get": {"tags": ["Playlists"], "summary": "Show a slide of an entry of the live playlist", "parameters": [{"$ref": "#/components/parameters/entry"}, {"$ref": "#/components/parameters/slide"}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/playlist/active/presentation/focus": {
+      "get": {"tags": ["Playlists"], "summary": "Select the live playlist", "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/playlist/{direction}/focus": {
+      "get": {"tags": ["Playlists"], "summary": "Select the next or previous playlist", "parameters": [{"name": "direction", "in": "path", "required": true, "schema": {"type": "string", "enum": ["next", "previous"]}}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/playlist/{playlist}/focus": {
+      "get": {"tags": ["Playlists"], "summary": "Select a playlist", "parameters": [{"$ref": "#/components/parameters/playlist"}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/playlist/{playlist}/{entry}/thumbnail/{slide}": {
+      "get": {"tags": ["Playlists"], "summary": "Image of a slide of an entry", "parameters": [{"$ref": "#/components/parameters/playlist"}, {"$ref": "#/components/parameters/entry"}, {"$ref": "#/components/parameters/slide"}, {"$ref": "#/components/parameters/quality"}, {"$ref": "#/components/parameters/thumbnail_type"}], "responses": {"200": {"$ref": "#/components/responses/Image"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/playlist/active/presentation/{entry}/thumbnail/{slide}": {
+      "get": {"tags": ["Playlists"], "summary": "Image of a slide of an entry of the live playlist", "parameters": [{"$ref": "#/components/parameters/entry"}, {"$ref": "#/components/parameters/slide"}, {"$ref": "#/components/parameters/quality"}, {"$ref": "#/components/parameters/thumbnail_type"}], "responses": {"200": {"$ref": "#/components/responses/Image"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/announcement/active": {
+      "get": {"tags": ["Announcements"], "summary": "Live announcement", "x-live": true, "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/announcement/slide_index": {
+      "get": {"tags": ["Announcements"], "summary": "Number of the live announcement slide", "x-live": true, "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/announcement/active/{direction}/trigger": {
+      "get": {"tags": ["Announcements"], "summary": "Next or previous announcement slide", "parameters": [{"name": "direction", "in": "path", "required": true, "schema": {"type": "string", "enum": ["next", "previous"]}}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/announcement/active/trigger": {
+      "get": {"tags": ["Announcements"], "summary": "Start the announcement again", "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/announcement/active/{slide}/trigger": {
+      "get": {"tags": ["Announcements"], "summary": "Show an announcement slide", "parameters": [{"$ref": "#/components/parameters/slide"}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/announcement/active/focus": {
+      "get": {"tags": ["Announcements"], "summary": "Select the presentation of the announcement", "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/transport/announcement/{action}": {
+      "get": {"tags": ["Announcements"], "summary": "Play or pause the announcement", "parameters": [{"name": "action", "in": "path", "required": true, "schema": {"type": "string", "enum": ["play", "pause"]}}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/presentation/active/timeline": {
+      "get": {"tags": ["Timeline"], "summary": "Live timeline", "x-live": true, "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/presentation/focused/timeline": {
+      "get": {"tags": ["Timeline"], "summary": "Selected timeline", "x-live": true, "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/playlist/focused/{entry}/timeline": {
+      "get": {"tags": ["Timeline"], "summary": "Timeline of an entry of the selected playlist", "x-live": true, "parameters": [{"$ref": "#/components/parameters/entry"}], "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/playlist/active/presentation/{entry}/timeline": {
+      "get": {"tags": ["Timeline"], "summary": "Timeline of an entry of the live playlist", "x-live": true, "parameters": [{"$ref": "#/components/parameters/entry"}], "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/presentation/active/timeline/{action}": {
+      "get": {"tags": ["Timeline"], "summary": "Control the live timeline", "parameters": [{"name": "action", "in": "path", "required": true, "schema": {"type": "string", "enum": ["play", "pause", "rewind"]}}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/presentation/focused/timeline/{action}": {
+      "get": {"tags": ["Timeline"], "summary": "Control the selected timeline", "parameters": [{"name": "action", "in": "path", "required": true, "schema": {"type": "string", "enum": ["play", "pause", "rewind"]}}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/presentation/{presentation}/timeline/{action}": {
+      "get": {"tags": ["Timeline"], "summary": "Control the timeline of a presentation", "parameters": [{"$ref": "#/components/parameters/presentation"}, {"name": "action", "in": "path", "required": true, "schema": {"type": "string", "enum": ["play", "pause", "rewind"]}}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/playlist/active/presentation/{entry}/timeline/{action}": {
+      "get": {"tags": ["Timeline"], "summary": "Control the timeline of an entry of the live playlist", "parameters": [{"$ref": "#/components/parameters/entry"}, {"name": "action", "in": "path", "required": true, "schema": {"type": "string", "enum": ["play", "pause", "rewind"]}}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/playlist/focused/{entry}/timeline/{action}": {
+      "get": {"tags": ["Timeline"], "summary": "Control the timeline of an entry of the selected playlist", "parameters": [{"$ref": "#/components/parameters/entry"}, {"name": "action", "in": "path", "required": true, "schema": {"type": "string", "enum": ["play", "pause", "rewind"]}}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/playlist/{playlist}/{entry}/timeline/{action}": {
+      "get": {"tags": ["Timeline"], "summary": "Control the timeline of a playlist entry", "parameters": [{"$ref": "#/components/parameters/playlist"}, {"$ref": "#/components/parameters/entry"}, {"name": "action", "in": "path", "required": true, "schema": {"type": "string", "enum": ["play", "pause", "rewind"]}}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/status/layers": {
+      "get": {"tags": ["Clear"], "summary": "Layers that show something", "x-live": true, "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/clear/layer/{layer}": {
+      "get": {"tags": ["Clear"], "summary": "Clear a layer", "parameters": [{"name": "layer", "in": "path", "required": true, "schema": {"type": "string", "enum": ["slide", "media", "audio", "props", "messages", "announcements", "video_input"]}}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/clear/groups": {
+      "get": {"tags": ["Clear"], "summary": "All clear groups", "x-live": true, "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/clear/group/{group}": {
+      "get": {"tags": ["Clear"], "summary": "One clear group", "x-live": true, "parameters": [{"$ref": "#/components/parameters/group"}], "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/clear/group/{group}/trigger": {
+      "get": {"tags": ["Clear"], "summary": "Run a clear group", "parameters": [{"$ref": "#/components/parameters/group"}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/clear/group/{group}/icon": {
+      "get": {"tags": ["Clear"], "summary": "Icon of a clear group", "parameters": [{"$ref": "#/components/parameters/group"}, {"$ref": "#/components/parameters/quality"}, {"$ref": "#/components/parameters/thumbnail_type"}], "responses": {"200": {"$ref": "#/components/responses/Image"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/macros": {
+      "get": {"tags": ["Macros"], "summary": "All macros", "x-live": true, "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/macro/{macro}": {
+      "get": {"tags": ["Macros"], "summary": "One macro", "x-live": true, "parameters": [{"$ref": "#/components/parameters/macro"}], "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/macro/{macro}/trigger": {
+      "get": {"tags": ["Macros"], "summary": "Run a macro", "parameters": [{"$ref": "#/components/parameters/macro"}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/macro/{macro}/icon": {
+      "get": {"tags": ["Macros"], "summary": "Icon of a macro", "parameters": [{"$ref": "#/components/parameters/macro"}, {"$ref": "#/components/parameters/quality"}, {"$ref": "#/components/parameters/thumbnail_type"}], "responses": {"200": {"$ref": "#/components/responses/Image"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/macro_collections": {
+      "get": {"tags": ["Macros"], "summary": "All macro collections", "x-live": true, "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/macro_collection/{collection}": {
+      "get": {"tags": ["Macros"], "summary": "One macro collection", "x-live": true, "parameters": [{"$ref": "#/components/parameters/collection"}], "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/looks": {
+      "get": {"tags": ["Looks and masks"], "summary": "All audience looks", "x-live": true, "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/look/current": {
+      "get": {"tags": ["Looks and masks"], "summary": "Current look", "x-live": true, "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/look/{look}": {
+      "get": {"tags": ["Looks and masks"], "summary": "One look", "x-live": true, "parameters": [{"$ref": "#/components/parameters/look"}], "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/look/{look}/trigger": {
+      "get": {"tags": ["Looks and masks"], "summary": "Activate a look", "parameters": [{"$ref": "#/components/parameters/look"}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/masks": {
+      "get": {"tags": ["Looks and masks"], "summary": "All masks", "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/mask/{mask}": {
+      "get": {"tags": ["Looks and masks"], "summary": "One mask", "parameters": [{"$ref": "#/components/parameters/mask"}], "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/mask/{mask}/thumbnail": {
+      "get": {"tags": ["Looks and masks"], "summary": "Image of a mask", "parameters": [{"$ref": "#/components/parameters/mask"}, {"$ref": "#/components/parameters/quality"}, {"$ref": "#/components/parameters/thumbnail_type"}], "responses": {"200": {"$ref": "#/components/responses/Image"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/timers": {
+      "get": {"tags": ["Timers"], "summary": "All timers", "x-live": true, "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/timers/current": {
+      "get": {"tags": ["Timers"], "summary": "Current times", "x-live": true, "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/timers/{action}": {
+      "get": {"tags": ["Timers"], "summary": "Control all timers", "parameters": [{"name": "action", "in": "path", "required": true, "schema": {"type": "string", "enum": ["start", "stop", "reset"]}}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/timer/{timer}": {
+      "get": {"tags": ["Timers"], "summary": "One timer", "x-live": true, "parameters": [{"$ref": "#/components/parameters/timer"}], "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}},
+      "put": {"tags": ["Timers"], "summary": "Change a timer", "parameters": [{"$ref": "#/components/parameters/timer"}], "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object"}}}}, "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/timer/{timer}/{action}": {
+      "get": {"tags": ["Timers"], "summary": "Control one timer", "parameters": [{"$ref": "#/components/parameters/timer"}, {"name": "action", "in": "path", "required": true, "schema": {"type": "string", "enum": ["start", "stop", "reset"]}}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/timer/{timer}/increment/{seconds}": {
+      "get": {"tags": ["Timers"], "summary": "Add or subtract seconds", "parameters": [{"$ref": "#/components/parameters/timer"}, {"$ref": "#/components/parameters/seconds"}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/timer/system_time": {
+      "get": {"tags": ["Timers"], "summary": "Clock of the Orbit computer", "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/timer/video_countdown": {
+      "get": {"tags": ["Timers"], "summary": "Remaining time of the live video", "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/messages": {
+      "get": {"tags": ["Messages"], "summary": "All messages", "x-live": true, "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/message/{message}": {
+      "get": {"tags": ["Messages"], "summary": "One message", "x-live": true, "parameters": [{"$ref": "#/components/parameters/message"}], "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/message/{message}/trigger": {
+      "post": {"tags": ["Messages"], "summary": "Show a message. The body fills its tokens and may be empty", "parameters": [{"$ref": "#/components/parameters/message"}], "requestBody": {"required": false, "content": {"application/json": {"schema": {"type": "array", "items": {"type": "object"}}, "example": [{"name": "Name", "text": {"text": "Value"}}]}}}, "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/message/{message}/clear": {
+      "get": {"tags": ["Messages"], "summary": "Hide a message", "parameters": [{"$ref": "#/components/parameters/message"}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/props": {
+      "get": {"tags": ["Props"], "summary": "All props", "x-live": true, "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/prop/{prop}": {
+      "get": {"tags": ["Props"], "summary": "One prop", "x-live": true, "parameters": [{"$ref": "#/components/parameters/prop"}], "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/prop/{prop}/trigger": {
+      "get": {"tags": ["Props"], "summary": "Show a prop", "parameters": [{"$ref": "#/components/parameters/prop"}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/prop/{prop}/clear": {
+      "get": {"tags": ["Props"], "summary": "Hide a prop", "parameters": [{"$ref": "#/components/parameters/prop"}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/prop/{prop}/thumbnail": {
+      "get": {"tags": ["Props"], "summary": "Image of a prop", "parameters": [{"$ref": "#/components/parameters/prop"}, {"$ref": "#/components/parameters/quality"}, {"$ref": "#/components/parameters/thumbnail_type"}], "responses": {"200": {"$ref": "#/components/responses/Image"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/prop_collections": {
+      "get": {"tags": ["Props"], "summary": "All prop collections", "x-live": true, "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/prop_collection/{collection}": {
+      "get": {"tags": ["Props"], "summary": "One prop collection", "x-live": true, "parameters": [{"$ref": "#/components/parameters/collection"}], "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/stage/message": {
+      "get": {"tags": ["Stage"], "summary": "Visible stage message", "x-live": true, "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}},
+      "put": {"tags": ["Stage"], "summary": "Show a stage message", "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "string"}, "example": "Ready"}}}, "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}},
+      "delete": {"tags": ["Stage"], "summary": "Hide the stage message", "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/stage/screens": {
+      "get": {"tags": ["Stage"], "summary": "All stage screens", "x-live": true, "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/stage/layouts": {
+      "get": {"tags": ["Stage"], "summary": "All stage layouts", "x-live": true, "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/stage/layout_map": {
+      "get": {"tags": ["Stage"], "summary": "Layout on each screen", "x-live": true, "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}},
+      "put": {"tags": ["Stage"], "summary": "Change the layouts", "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "array", "items": {"type": "object"}}}}}, "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/stage/screen/{screen}/layout": {
+      "get": {"tags": ["Stage"], "summary": "Layout of one screen", "x-live": true, "parameters": [{"$ref": "#/components/parameters/screen"}], "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/stage/screen/{screen}/layout/{layout}": {
+      "get": {"tags": ["Stage"], "summary": "Set the layout of one screen", "parameters": [{"$ref": "#/components/parameters/screen"}, {"$ref": "#/components/parameters/layout"}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/stage/layout/{layout}/thumbnail": {
+      "get": {"tags": ["Stage"], "summary": "Image of a layout", "parameters": [{"$ref": "#/components/parameters/layout"}, {"$ref": "#/components/parameters/quality"}, {"$ref": "#/components/parameters/thumbnail_type"}], "responses": {"200": {"$ref": "#/components/responses/Image"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/status/screens": {
+      "get": {"tags": ["Screens"], "summary": "All screens. Orbit does not report their size", "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/status/{screens}": {
+      "get": {"tags": ["Screens"], "summary": "Whether any of these screens is on", "parameters": [{"name": "screens", "in": "path", "required": true, "schema": {"type": "string", "enum": ["audience_screens", "stage_screens"]}}], "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}},
+      "put": {"tags": ["Screens"], "summary": "Turn all of these screens on or off", "parameters": [{"name": "screens", "in": "path", "required": true, "schema": {"type": "string", "enum": ["audience_screens", "stage_screens"]}}], "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "boolean"}, "example": true}}}, "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/audio/playlists": {
+      "get": {"tags": ["Audio"], "summary": "All audio playlists", "x-live": true, "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/audio/playlist/{playlist}": {
+      "get": {"tags": ["Audio"], "summary": "Tracks of a playlist", "x-live": true, "parameters": [{"$ref": "#/components/parameters/playlist"}], "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/audio/playlist/active": {
+      "get": {"tags": ["Audio"], "summary": "Playing playlist", "x-live": true, "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/audio/playlist/focused": {
+      "get": {"tags": ["Audio"], "summary": "Playing playlist, or the first one", "x-live": true, "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/audio/playlist/{playlist}/trigger": {
+      "get": {"tags": ["Audio"], "summary": "Start a playlist", "parameters": [{"$ref": "#/components/parameters/playlist"}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/audio/playlist/{playlist}/{item}/trigger": {
+      "get": {"tags": ["Audio"], "summary": "Start a track", "parameters": [{"$ref": "#/components/parameters/playlist"}, {"$ref": "#/components/parameters/item"}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/audio/playlist/{playlist}/{direction}/trigger": {
+      "get": {"tags": ["Audio"], "summary": "Next or previous track of a playlist", "parameters": [{"$ref": "#/components/parameters/playlist"}, {"name": "direction", "in": "path", "required": true, "schema": {"type": "string", "enum": ["next", "previous"]}}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/audio/playlist/{which}/trigger": {
+      "get": {"tags": ["Audio"], "summary": "Start the playing playlist, or the first one", "parameters": [{"name": "which", "in": "path", "required": true, "schema": {"type": "string", "enum": ["active", "focused"]}}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/audio/playlist/{which}/{direction}/trigger": {
+      "get": {"tags": ["Audio"], "summary": "Next or previous track of the playing playlist", "parameters": [{"name": "which", "in": "path", "required": true, "schema": {"type": "string", "enum": ["active", "focused"]}}, {"name": "direction", "in": "path", "required": true, "schema": {"type": "string", "enum": ["next", "previous"]}}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/trigger/audio/{direction}": {
+      "get": {"tags": ["Audio"], "summary": "Next or previous track of the playing playlist", "parameters": [{"name": "direction", "in": "path", "required": true, "schema": {"type": "string", "enum": ["next", "previous"]}}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/media/playlists": {
+      "get": {"tags": ["Media"], "summary": "All media playlists", "x-live": true, "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/media/playlist/{playlist}": {
+      "get": {"tags": ["Media"], "summary": "Items of a playlist", "x-live": true, "parameters": [{"$ref": "#/components/parameters/playlist"}], "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/media/playlist/active": {
+      "get": {"tags": ["Media"], "summary": "Playing playlist", "x-live": true, "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/media/playlist/focused": {
+      "get": {"tags": ["Media"], "summary": "Playing playlist, or the first one", "x-live": true, "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/media/playlist/{playlist}/trigger": {
+      "get": {"tags": ["Media"], "summary": "Start a playlist", "parameters": [{"$ref": "#/components/parameters/playlist"}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/media/playlist/{playlist}/{item}/trigger": {
+      "get": {"tags": ["Media"], "summary": "Start an item", "parameters": [{"$ref": "#/components/parameters/playlist"}, {"$ref": "#/components/parameters/item"}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/media/playlist/{playlist}/{direction}/trigger": {
+      "get": {"tags": ["Media"], "summary": "Next or previous item of a playlist", "parameters": [{"$ref": "#/components/parameters/playlist"}, {"name": "direction", "in": "path", "required": true, "schema": {"type": "string", "enum": ["next", "previous"]}}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/media/playlist/{which}/trigger": {
+      "get": {"tags": ["Media"], "summary": "Start the playing playlist, or the first one", "parameters": [{"name": "which", "in": "path", "required": true, "schema": {"type": "string", "enum": ["active", "focused"]}}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/media/playlist/{which}/{direction}/trigger": {
+      "get": {"tags": ["Media"], "summary": "Next or previous item of the playing playlist", "parameters": [{"name": "which", "in": "path", "required": true, "schema": {"type": "string", "enum": ["active", "focused"]}}, {"name": "direction", "in": "path", "required": true, "schema": {"type": "string", "enum": ["next", "previous"]}}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/media/{media}/thumbnail": {
+      "get": {"tags": ["Media"], "summary": "Image of a media item", "parameters": [{"$ref": "#/components/parameters/media"}, {"$ref": "#/components/parameters/quality"}, {"$ref": "#/components/parameters/thumbnail_type"}], "responses": {"200": {"$ref": "#/components/responses/Image"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/trigger/media/{direction}": {
+      "get": {"tags": ["Media"], "summary": "Next or previous item of the playing playlist", "parameters": [{"name": "direction", "in": "path", "required": true, "schema": {"type": "string", "enum": ["next", "previous"]}}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/video_inputs": {
+      "get": {"tags": ["Media"], "summary": "All video inputs", "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/video_inputs/{videoInput}/trigger": {
+      "get": {"tags": ["Media"], "summary": "Show a video input", "parameters": [{"$ref": "#/components/parameters/videoInput"}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/transport/{layer}/current": {
+      "get": {"tags": ["Transport"], "summary": "What is playing", "x-live": true, "parameters": [{"name": "layer", "in": "path", "required": true, "schema": {"type": "string", "enum": ["presentation", "audio"]}}], "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/transport/{layer}/{action}": {
+      "get": {"tags": ["Transport"], "summary": "Play or pause", "parameters": [{"name": "layer", "in": "path", "required": true, "schema": {"type": "string", "enum": ["presentation", "audio"]}}, {"name": "action", "in": "path", "required": true, "schema": {"type": "string", "enum": ["play", "pause"]}}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/transport/{layer}/time": {
+      "get": {"tags": ["Transport"], "summary": "Position in seconds", "parameters": [{"name": "layer", "in": "path", "required": true, "schema": {"type": "string", "enum": ["presentation", "audio"]}}], "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}},
+      "put": {"tags": ["Transport"], "summary": "Go to a position in seconds", "parameters": [{"name": "layer", "in": "path", "required": true, "schema": {"type": "string", "enum": ["presentation", "audio"]}}], "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "number"}, "example": 10}}}, "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/transport/{layer}/skip_forward/{seconds}": {
+      "get": {"tags": ["Transport"], "summary": "Skip forward", "parameters": [{"name": "layer", "in": "path", "required": true, "schema": {"type": "string", "enum": ["presentation", "audio"]}}, {"$ref": "#/components/parameters/seconds"}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/transport/{layer}/skip_backward/{seconds}": {
+      "get": {"tags": ["Transport"], "summary": "Skip backward", "parameters": [{"name": "layer", "in": "path", "required": true, "schema": {"type": "string", "enum": ["presentation", "audio"]}}, {"$ref": "#/components/parameters/seconds"}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/transport/{layer}/go_to_end": {
+      "get": {"tags": ["Transport"], "summary": "Go to the end", "parameters": [{"name": "layer", "in": "path", "required": true, "schema": {"type": "string", "enum": ["presentation", "audio"]}}], "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/capture/status": {
+      "get": {"tags": ["Recording"], "summary": "Recording status", "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/capture/start": {
+      "get": {"tags": ["Recording"], "summary": "Start the recording preset. Works when the workspace has exactly one", "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/v1/capture/stop": {
+      "get": {"tags": ["Recording"], "summary": "Stop recording", "responses": {"204": {"$ref": "#/components/responses/Done"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/version": {
+      "get": {"tags": ["System"], "summary": "Name and version of this Orbit", "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Refused"}}}
+    },
+    "/api/v1/status": {
+      "get": {"tags": ["Orbit API"], "summary": "Live status and every ID you need", "security": [{"orbit": []}], "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "401": {"description": "The username or password is wrong"}}}
+    },
+    "/api/v1/events": {
+      "get": {"tags": ["Orbit API"], "summary": "The same status as a stream of server-sent events", "security": [{"orbit": []}], "responses": {"200": {"description": "A status event for every change", "content": {"text/event-stream": {}}}, "400": {"$ref": "#/components/responses/Error"}, "401": {"description": "The username or password is wrong"}}}
+    },
+    "/api/v1/commands/{requestId}": {
+      "get": {"tags": ["Orbit API"], "summary": "Result of a queued command", "security": [{"orbit": []}], "parameters": [{"name": "requestId", "in": "path", "required": true, "description": "From the answer to the command", "schema": {"type": "string"}}], "responses": {"200": {"$ref": "#/components/responses/Data"}, "400": {"$ref": "#/components/responses/Error"}, "401": {"description": "The username or password is wrong"}}}
+    },
+    "/api/v1/command": {
+      "post": {"tags": ["Orbit API"], "summary": "Run a command", "security": [{"orbit": []}], "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object"}, "examples": {"Next_slide": {"summary": "Next slide", "value": {"command": "nextSlide"}}, "Previous_slide": {"summary": "Previous slide", "value": {"command": "previousSlide"}}, "Next_item": {"summary": "Next item", "value": {"command": "nextItem"}}, "Previous_item": {"summary": "Previous item", "value": {"command": "previousItem"}}, "Clear_all": {"summary": "Clear all", "value": {"command": "clearAll"}}, "Clear_a_layer": {"summary": "Clear a layer", "value": {"command": "clearLayer", "layer": "slide"}}, "Start_a_timer": {"summary": "Start a timer", "value": {"command": "timer", "id": "TIMER_ID", "action": "start"}}, "Show_a_prop": {"summary": "Show a prop", "value": {"command": "prop", "id": "PROP_ID", "action": "show"}}, "Run_a_macro": {"summary": "Run a macro", "value": {"command": "macro", "id": "MACRO_ID", "workspacePath": "PATH"}}, "Activate_a_look": {"summary": "Activate a look", "value": {"command": "audienceLook", "id": "LOOK_ID", "workspacePath": "PATH"}}, "Run_a_clear_group": {"summary": "Run a clear group", "value": {"command": "clearGroup", "id": "GROUP_ID", "workspacePath": "PATH"}}, "Show_a_message": {"summary": "Show a message", "value": {"command": "message", "id": "MESSAGE_ID", "action": "show", "workspacePath": "PATH"}}}}}}, "responses": {"200": {"$ref": "#/components/responses/Data"}, "202": {"description": "Queued. Ask for the result with its requestId"}, "400": {"$ref": "#/components/responses/Error"}, "401": {"description": "The username or password is wrong"}}}
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "orbit": {"type": "http", "scheme": "basic", "description": "Username presenter-orbit and the password of Orbit connections"}
+    },
+    "parameters": {
+      "presentation": {"name": "presentation", "in": "path", "required": true, "description": "UUID, name or number", "schema": {"type": "string"}},
+      "library": {"name": "library", "in": "path", "required": true, "description": "UUID, name or number", "schema": {"type": "string"}},
+      "playlist": {"name": "playlist", "in": "path", "required": true, "description": "UUID, name or number", "schema": {"type": "string"}},
+      "slideGroup": {"name": "slideGroup", "in": "path", "required": true, "description": "UUID or name", "schema": {"type": "string"}},
+      "group": {"name": "group", "in": "path", "required": true, "description": "UUID, name or number", "schema": {"type": "string"}},
+      "macro": {"name": "macro", "in": "path", "required": true, "description": "UUID, name or number", "schema": {"type": "string"}},
+      "collection": {"name": "collection", "in": "path", "required": true, "description": "UUID, name or number", "schema": {"type": "string"}},
+      "look": {"name": "look", "in": "path", "required": true, "description": "UUID, name or number", "schema": {"type": "string"}},
+      "mask": {"name": "mask", "in": "path", "required": true, "description": "UUID, name or number", "schema": {"type": "string"}},
+      "timer": {"name": "timer", "in": "path", "required": true, "description": "UUID, name or number", "schema": {"type": "string"}},
+      "message": {"name": "message", "in": "path", "required": true, "description": "UUID, name or number", "schema": {"type": "string"}},
+      "prop": {"name": "prop", "in": "path", "required": true, "description": "UUID, name or number", "schema": {"type": "string"}},
+      "screen": {"name": "screen", "in": "path", "required": true, "description": "UUID, name or number", "schema": {"type": "string"}},
+      "layout": {"name": "layout", "in": "path", "required": true, "description": "UUID, name or number", "schema": {"type": "string"}},
+      "item": {"name": "item", "in": "path", "required": true, "description": "UUID, name or number", "schema": {"type": "string"}},
+      "videoInput": {"name": "videoInput", "in": "path", "required": true, "description": "UUID, name or number", "schema": {"type": "string"}},
+      "media": {"name": "media", "in": "path", "required": true, "description": "UUID of an item, from its playlist", "schema": {"type": "string"}},
+      "slide": {"name": "slide", "in": "path", "required": true, "description": "Slide number, counted from 0", "schema": {"type": "integer", "minimum": 0, "default": 0}},
+      "entry": {"name": "entry", "in": "path", "required": true, "description": "Entry number, counted from 0", "schema": {"type": "integer", "minimum": 0, "default": 0}},
+      "seconds": {"name": "seconds", "in": "path", "required": true, "description": "Seconds", "schema": {"type": "number", "default": 10}},
+      "quality": {"name": "quality", "in": "query", "description": "Longest side in pixels", "schema": {"type": "integer", "minimum": 1, "maximum": 1920, "default": 400}},
+      "thumbnail_type": {"name": "thumbnail_type", "in": "query", "schema": {"type": "string", "enum": ["jpeg", "png"], "default": "jpeg"}}
+    },
+    "responses": {
+      "Data": {"description": "The data", "content": {"application/json": {"schema": {}}}},
+      "Done": {"description": "Done"},
+      "Image": {"description": "The image", "content": {"image/jpeg": {}, "image/png": {}}},
+      "Error": {"description": "The command or its target is not valid", "content": {"application/json": {"schema": {}}}},
+      "Refused": {"description": "The API is off, or the request comes from another website", "content": {"application/json": {"schema": {}}}}
+    }
+  }
+}

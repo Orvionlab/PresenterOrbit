@@ -76,6 +76,97 @@ pub(super) fn playlist(status: &Value, selector: &str) -> Result<Value, String> 
     }))
 }
 
+pub(super) fn playlist_source<'a>(status: &'a Value, selector: &str) -> Result<&'a Value, String> {
+    Ok(resolve_playlist(status, selector)?.value)
+}
+
+pub(super) fn playlist_entries<'a>(
+    status: &'a Value,
+    selector: &str,
+) -> Result<&'a [Value], String> {
+    required_array(
+        &playlist_source(status, selector)?["modern"],
+        "items",
+        "Playlist items are unavailable.",
+    )
+}
+
+/// The playlist after or before another one, without folders. Without one it starts at the first.
+pub(super) fn playlist_neighbor<'a>(
+    status: &'a Value,
+    current: Option<&str>,
+    forward: bool,
+) -> Result<&'a str, String> {
+    let ids = required_array(status, "playlists", "Status playlists are unavailable.")?
+        .iter()
+        .filter(|playlist| playlist["modern"]["type"] != "folder")
+        .filter_map(|playlist| playlist["id"].as_str())
+        .collect::<Vec<_>>();
+    let index = match current.and_then(|id| ids.iter().position(|other| *other == id)) {
+        Some(index) if forward => index.checked_add(1),
+        Some(index) => index.checked_sub(1),
+        None => Some(0),
+    };
+    index
+        .and_then(|index| ids.get(index).copied())
+        .ok_or_else(|| "There is no further playlist.".into())
+}
+
+/// The groups of the workspace, which presentations share.
+pub(super) fn groups(status: &Value) -> Result<Value, String> {
+    status["modernCatalog"]["groupSettings"]
+        .as_object()
+        .ok_or("Group settings are unavailable.")?
+        .iter()
+        .enumerate()
+        .map(|(index, (id, setting))| {
+            Ok(json!({
+                "id": identity(id, super::data::text(setting, "name"), index),
+                "color": rgba_color(setting.get("color"))?,
+            }))
+        })
+        .collect::<Result<Vec<_>, String>>()
+        .map(Value::Array)
+}
+
+/// The first enabled cue of a group, by the group's UUID or name.
+pub(super) fn group_cue(
+    status: &Value,
+    resolved: &super::super::data::Resolved,
+    selector: &str,
+) -> Result<usize, String> {
+    let id = required_string(
+        &resolved.cue,
+        "presentationId",
+        "Presentation identity is required.",
+    )?;
+    let modern = &resolve_presentation_by_source_id(status, id)?.1["modern"];
+    let settings = required_array(
+        modern,
+        "groupSettings",
+        "Presentation group settings are unavailable.",
+    )?;
+    let mut members = HashSet::new();
+    for slide in required_array(modern, "slides", "Presentation slides are unavailable.")? {
+        let source = required_string(
+            slide,
+            "groupSourceId",
+            "Presentation group identity is required.",
+        )?;
+        let (name, _) = group_metadata(settings, Some(source), slide)?;
+        if api_uuid(source).to_string() == selector.to_ascii_lowercase() || name == selector {
+            members.extend(slide["id"].as_str());
+        }
+    }
+    resolved
+        .slides
+        .iter()
+        .position(|slide| {
+            slide["disabled"] != true && slide["id"].as_str().is_some_and(|id| members.contains(id))
+        })
+        .ok_or_else(|| "The group has no enabled slides in this presentation.".into())
+}
+
 // Live feedback only needs the two identities. Building every playlist item here
 // would look up all its presentations on each update, even while scrolling.
 pub(super) fn playlist_position(

@@ -208,22 +208,28 @@ pub fn navigate(
         .take_while(|&index| looped || (0..count).contains(&index))
         .map(|index| index.rem_euclid(count) as usize)
         .find(|&index| slides[index]["disabled"] != true);
-    let mut next = player.clone();
     if let Some(index) = target {
-        next["player"]["index"] = json!(index);
-        next["player"]["elapsedMs"] = json!(0);
-        next["player"]["startedAt"] = if playing(player) {
-            json!(now)
-        } else {
-            Value::Null
-        };
-        next["selectionId"] = json!(selection_id);
-        next["clockRevision"] = json!(revision);
-    } else {
-        next["player"]["status"] = json!("paused");
-        next["player"]["elapsedMs"] = json!(elapsed(player, now));
-        next["player"]["startedAt"] = Value::Null;
+        return go_to(player, index, now, selection_id, revision);
     }
+    let mut next = player.clone();
+    next["player"]["status"] = json!("paused");
+    next["player"]["elapsedMs"] = json!(elapsed(player, now));
+    next["player"]["startedAt"] = Value::Null;
+    project(&mut next, now);
+    next
+}
+
+fn go_to(player: &Value, index: usize, now: f64, selection_id: String, revision: u64) -> Value {
+    let mut next = player.clone();
+    next["player"]["index"] = json!(index);
+    next["player"]["elapsedMs"] = json!(0);
+    next["player"]["startedAt"] = if playing(player) {
+        json!(now)
+    } else {
+        Value::Null
+    };
+    next["selectionId"] = json!(selection_id);
+    next["clockRevision"] = json!(revision);
     project(&mut next, now);
     next
 }
@@ -238,6 +244,55 @@ pub fn toggle(player: &Value, now: f64, revision: u64) -> Value {
     next["player"]["startedAt"] = if was_playing { Value::Null } else { json!(now) };
     project(&mut next, now);
     next
+}
+
+/// A remote command for the running player.
+pub fn remote(runtime: &Runtime, request: &Value, cx: &mut gpui::App) -> Result<(), String> {
+    let player = &runtime.output.read(cx).live["announcements"];
+    if !player.is_object() {
+        return Err("There is no active announcement.".into());
+    }
+    let selection = uuid::Uuid::new_v4().to_string();
+    match request["action"].as_str() {
+        Some(action @ ("next" | "previous")) => {
+            let direction = if action == "next" { 1 } else { -1 };
+            edit_player(
+                runtime,
+                |player, now| navigate(player, direction, now, selection, next_revision()),
+                cx,
+            );
+        }
+        Some("show") => {
+            let index = player["item"]["slides"]
+                .as_array()
+                .zip(request["occurrence"].as_u64())
+                .and_then(|(slides, occurrence)| {
+                    slides
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, slide)| slide["id"] == request["slideId"])
+                        .nth(occurrence as usize)
+                })
+                .map(|(index, _)| index)
+                .ok_or("The announcement slide is unavailable.")?;
+            edit_player(
+                runtime,
+                |player, now| go_to(player, index, now, selection, next_revision()),
+                cx,
+            );
+        }
+        Some(action @ ("play" | "pause")) => {
+            if playing(player) != (action == "play") {
+                edit_player(
+                    runtime,
+                    |player, now| toggle(player, now, next_revision()),
+                    cx,
+                );
+            }
+        }
+        _ => return Err("Unsupported announcement command.".into()),
+    }
+    Ok(())
 }
 
 /// The delay and time remaining on a running rotation, in seconds.

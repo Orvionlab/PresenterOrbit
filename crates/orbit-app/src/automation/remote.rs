@@ -143,6 +143,32 @@ fn dispatch(runtime: &Runtime, request: &Value, cx: &mut App) {
         return;
     }
     let path = runtime.content.read(cx).workspace_path.clone();
+    if matches!(command, "announcement" | "focus" | "screens") {
+        let result = if path.is_empty() || request["workspacePath"] != path {
+            Err("The remote command belongs to a different workspace.".into())
+        } else {
+            match command {
+                "announcement" => super::announcements::remote(runtime, request, cx),
+                "focus" => {
+                    let mut result = Ok(());
+                    runtime.edit_ui(cx, |content, ui| {
+                        result = crate::collections::selection::focus(content, ui, request);
+                    });
+                    result
+                }
+                _ => {
+                    crate::output::windows::mutate_config(
+                        runtime,
+                        json!({"type": "setGroupEnabled", "screenType": request["screenType"], "enabled": request["enabled"]}),
+                        cx,
+                    );
+                    Ok(())
+                }
+            }
+        };
+        report(runtime, request, result, cx);
+        return;
+    }
     if request["workspacePath"] != path || path.is_empty() || !request["requestId"].is_string() {
         report(
             runtime,

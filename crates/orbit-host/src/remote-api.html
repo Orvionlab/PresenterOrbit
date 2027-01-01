@@ -1,0 +1,328 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Presenter Orbit API</title>
+<style>
+:root{color-scheme:dark;--bg:#1b1d1f;--panel:#232629;--field:#151718;--line:#3b4045;--text:#e6e8ea;--muted:#a7adb4;--link:#7db7f5;--get:#1766b5;--post:#1d7a48;--put:#9a5b00;--delete:#b3302b;--tint:16%}
+@media (prefers-color-scheme:light){:root{color-scheme:light;--bg:#fff;--panel:#f5f6f7;--field:#fff;--line:#d3d8dd;--text:#25292d;--muted:#5c646c;--link:#1766b5;--tint:9%}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;font:15px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--text)}
+code,pre,textarea,.path{font-family:ui-monospace,Consolas,monospace;font-size:13px}
+a{color:var(--link)}
+.wrap{max-width:1400px;margin:0 auto;padding:0 32px}
+header{padding:32px 0 20px}
+h1{display:inline;font-size:34px;margin:0}
+.badge{display:inline-block;margin-left:6px;padding:1px 7px;border-radius:4px;font-size:12px;font-weight:700;color:#fff;background:#5d666f;vertical-align:super}
+.badge.oas{background:var(--post)}
+p{margin:10px 0;max-width:90ch}
+.muted{color:var(--muted)}
+.server{padding:20px 0;background:var(--panel);border-block:1px solid var(--line)}
+.server dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:6px 20px;margin:0}
+.server dt{font-weight:600}
+.server dd{margin:0}
+.notice{margin:0 0 14px;padding:10px 14px;border-left:4px solid var(--put);background:var(--bg)}
+input,select,textarea,button{font:inherit;color:inherit}
+input,select,textarea{width:100%;max-width:420px;padding:7px 10px;border:1px solid var(--line);border-radius:4px;background:var(--field)}
+textarea{max-width:none;min-height:96px;resize:vertical}
+#search{margin:20px 0 4px;max-width:none}
+button{padding:7px 18px;border:1px solid var(--line);border-radius:4px;background:var(--panel);font-weight:600;cursor:pointer}
+button.execute{flex:1;border-color:var(--get);background:var(--get);color:#fff}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:2px solid var(--link);outline-offset:1px}
+summary{cursor:pointer;list-style:none}
+summary::-webkit-details-marker{display:none}
+summary::after{content:"";flex:none;width:8px;height:8px;margin:0 6px 0 auto;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(45deg)}
+details[open]>summary::after{transform:rotate(225deg)}
+.tag{margin:12px 0}
+.tag>summary{display:flex;align-items:center;gap:14px;padding:10px 4px;border-bottom:1px solid var(--line)}
+.tag>summary:hover{background:var(--panel)}
+.tag h2{margin:0;font-size:22px}
+.op{--color:var(--get);margin:8px 0;border:1px solid var(--color);border-radius:4px;background:color-mix(in srgb,var(--color) var(--tint),var(--bg))}
+.op.post{--color:var(--post)}.op.put{--color:var(--put)}.op.delete{--color:var(--delete)}
+.op>summary{display:flex;align-items:center;gap:12px;padding:5px}
+.method{flex:none;width:78px;padding:5px 0;border-radius:3px;text-align:center;font-size:13px;font-weight:700;color:#fff;background:var(--color)}
+.path{font-size:14px;font-weight:600;overflow-wrap:anywhere}
+.op>summary .text{font-size:13px;color:var(--muted)}
+.live{flex:none;padding:0 6px;border:1px solid var(--line);border-radius:3px;font-size:11px;color:var(--muted)}
+.body{border-top:1px solid var(--color)}
+.body h3{margin:0;padding:10px 18px;font-size:14px;background:var(--panel)}
+.part{display:grid;gap:12px;padding:14px 18px}
+.param{display:grid;grid-template-columns:180px minmax(0,1fr);gap:4px 20px;align-items:start}
+.param b i{color:var(--delete);font-style:normal}
+.param small{display:block;color:var(--muted)}
+.actions{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+.actions label{display:flex;align-items:center;gap:6px}
+.actions input{width:auto}
+.label{font-size:13px;font-weight:600;margin-bottom:4px}
+pre{margin:0;padding:10px 12px;max-height:420px;overflow:auto;border:1px solid var(--line);border-radius:4px;background:var(--field);white-space:pre-wrap;overflow-wrap:anywhere}
+pre.copy{user-select:all}
+img{display:block;max-width:100%;border:1px solid var(--line)}
+table{width:100%;border-collapse:collapse}
+th,td{padding:7px 12px 7px 0;text-align:left;vertical-align:top;border-bottom:1px solid var(--line)}
+th{font-size:12px}
+td:first-child,th:first-child{width:80px;font-weight:600}
+footer{padding:32px 0 64px}
+@media (max-width:720px){.wrap{padding:0 14px}h1{font-size:26px}.op>summary{flex-wrap:wrap}.op>summary .text{flex-basis:100%;padding-left:4px}.op>summary::after{display:none}.param,.server dl{grid-template-columns:minmax(0,1fr)}.tag>summary .muted{display:none}}
+</style>
+<div class="wrap"><header>
+<h1 id="title">Presenter Orbit API</h1><span class="badge" id="version"></span><span class="badge oas">OAS3</span>
+<p id="description"></p>
+<p><a href="openapi.json" download="presenter-orbit-openapi.json">Download openapi.json</a> <span class="muted">for Postman and similar programs</span></p>
+</header></div>
+<div class="server"><div class="wrap">
+<p id="off" class="notice" hidden>The ProPresenter API is off. Turn it on in Orbit under Settings → Remote control, then reload this page.</p>
+<dl>
+<dt>Server</dt><dd><code id="server"></code></dd>
+<dt>TCP/IP port</dt><dd><code id="tcp"></code></dd>
+</dl>
+<p>What you execute here goes to the live output.</p>
+<p class="muted">Over TCP/IP, send one JSON object per line, ending with CRLF. Add <code>"chunked":true</code> to a command marked <span class="live">live</span> to receive every change; a web address answers once.</p>
+</div></div>
+<main class="wrap">
+<input id="search" type="search" placeholder="Filter" aria-label="Filter commands">
+<div id="tags"></div>
+<footer id="status" class="muted" role="status"></footer>
+</main>
+<script>
+const api = /*API_STATE*/null;
+// Where Orbit lists the choices for a path parameter.
+const LISTS = {library: 'libraries', group: 'clear/groups', macro: 'macros', look: 'looks', mask: 'masks', timer: 'timers', message: 'messages', prop: 'props', screen: 'stage/screens', layout: 'stage/layouts', videoInput: 'video_inputs', playlist: 'playlists'};
+const METHODS = ['get', 'post', 'put', 'delete'];
+let spec;
+
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+const resolve = value => value?.$ref ? value.$ref.slice(2).split('/').reduce((at, key) => at[key], spec) : value;
+
+async function call(method, path, body) {
+  const response = await fetch(path, {method, cache: 'no-store', ...(body ? {body, headers: {'Content-Type': 'application/json'}} : {})});
+  const reply = {ok: response.ok, status: response.status, type: response.headers.get('Content-Type') ?? '', data: null};
+  if (reply.type.startsWith('image/')) reply.data = await response.blob();
+  else {
+    const text = await response.text();
+    if (text) try { reply.data = JSON.parse(text); } catch { reply.data = text; }
+  }
+  return reply;
+}
+// Names and IDs in an answer: {uuid,name} itself or under `id`; a folder holds its playlists in `children`.
+function identities(value, found = []) {
+  if (Array.isArray(value)) value.forEach(entry => identities(entry, found));
+  else if (value && typeof value === 'object') {
+    const id = value.id?.uuid ? value.id : value.uuid ? value : null;
+    if (!id) Object.values(value).forEach(entry => identities(entry, found));
+    else {
+      if (!Array.isArray(value.children) || !value.children.length) found.push(id);
+      identities(value.children ?? [], found);
+    }
+  }
+  return found;
+}
+async function read(path) {
+  const {ok, data} = await call('GET', `/v1/${path}`);
+  if (!ok) throw new Error(data?.error ?? 'The list is unavailable.');
+  return data;
+}
+async function list(path) {
+  const data = await read(path);
+  return identities(data?.items ?? data);
+}
+async function choices(name, path, values) {
+  const bin = path.match(/^\/v1\/(audio|media)\//)?.[1];
+  if (bin && name === 'playlist') return list(`${bin}/playlists`);
+  if (name === 'item') return values.playlist ? list(`${bin}/playlist/${values.playlist}`) : [];
+  if (name === 'collection') return list(path.startsWith('/v1/macro') ? 'macro_collections' : 'prop_collections');
+  if (name === 'slideGroup') {
+    const live = path.match(/^\/v1\/presentation\/(active|focused)\//)?.[1];
+    if (!live && !values.presentation) return [];
+    let data = await read(`presentation/${live ?? values.presentation}`);
+    if (live === 'focused' && data?.uuid) data = await read(`presentation/${data.uuid}`);
+    return data?.presentation?.groups ?? [];
+  }
+  if (name === 'presentation') {
+    if (path.includes('{library}')) return values.library ? list(`library/${values.library}`) : [];
+    const all = [];
+    for (const library of await list('libraries')) all.push(...await list(`library/${library.uuid}`));
+    return all;
+  }
+  return list(LISTS[name]);
+}
+
+function operationBody(details, path, method, operation) {
+  const open = path.startsWith('/v1/') || path === '/version';
+  const params = (operation.parameters ?? []).map(resolve);
+  const inPath = params.filter(param => param.in === 'path').map(param => param.name);
+  const fields = {}, values = {};
+  const content = operation.requestBody && resolve(operation.requestBody).content['application/json'];
+  const stream = Boolean(resolve(operation.responses['200'])?.content?.['text/event-stream']);
+  const reads = method === 'get' && Boolean(operation.responses['200']) && !stream;
+  const body = content ? el('textarea', {spellcheck: false, ariaLabel: 'Request body', value: content.example === undefined ? '' : JSON.stringify(content.example, null, 2)}) : null;
+  const curl = el('pre', {className: 'copy'}), url = el('pre', {className: 'copy'}), tcp = el('pre', {className: 'copy'});
+  const code = el('td'), answer = el('td');
+  const server = el('div', {hidden: true}, el('div', {className: 'label', textContent: 'Server response'}),
+    el('table', {}, el('tr', {}, el('th', {textContent: 'Code'}), el('th', {textContent: 'Details'})), el('tr', {}, code, answer)));
+  const message = el('span', {className: 'muted'});
+  message.setAttribute('role', 'status');
+  const execute = el('button', {className: 'execute', textContent: 'Execute'});
+  let timer = null, image = null;
+
+  const filled = () => path.replace(/\{([^}]+)\}/g, (whole, name) => values[name] ? encodeURIComponent(values[name]) : whole);
+  function address() {
+    const query = new URLSearchParams(params.filter(param => param.in === 'query' && values[param.name]).map(param => [param.name, values[param.name]]));
+    return filled() + (query.size ? `?${query}` : '');
+  }
+  function update() {
+    const text = body?.value.trim(), target = location.origin + address();
+    const quoted = value => `"${value.replace(/["\\]/g, '\\$&')}"`;
+    let data = text;
+    if (text) try { data = JSON.stringify(JSON.parse(text)); } catch { /* shown when it is executed */ }
+    url.textContent = target;
+    curl.textContent = `curl -X ${method.toUpperCase()} ${quoted(target)}${open ? '' : ' -u presenter-orbit'}${text ? ` -H "Content-Type: application/json" -d ${quoted(data)}` : ''}`;
+    const line = {url: address().slice(1)};
+    if (method !== 'get') line.method = method.toUpperCase();
+    if (text) try { line.body = JSON.parse(text); } catch { line.body = '…'; }
+    tcp.textContent = JSON.stringify(line);
+    execute.disabled = filled().includes('{') || (open && !api?.enabled);
+  }
+  async function load(name) {
+    const field = fields[name];
+    values[name] = '';
+    field.replaceChildren(el('option', {value: '', textContent: 'Loading…'}));
+    try {
+      const found = await choices(name, path, values);
+      field.replaceChildren(...found.map(id => el('option', {value: id.uuid, textContent: id.name || id.uuid})));
+      if (!found.length) field.append(el('option', {value: '', textContent: 'None in Orbit'}));
+    } catch (error) {
+      field.replaceChildren(el('option', {value: '', textContent: error.message}));
+    }
+    values[name] = field.value;
+    update();
+  }
+  const listed = name => name in LISTS || ['presentation', 'item', 'collection', 'slideGroup'].includes(name);
+  async function loadAfter(index) {
+    for (const name of inPath.slice(index)) if (listed(name) && (index === 0 || ['presentation', 'item', 'slideGroup'].includes(name))) await load(name);
+  }
+  async function send() {
+    if (execute.disabled) return;
+    const text = body?.value.trim();
+    if (text) try { JSON.parse(text); } catch (error) { message.textContent = `The body is not valid JSON: ${error.message}`; return; }
+    try {
+      const reply = await call(method.toUpperCase(), address(), text);
+      message.textContent = '';
+      code.textContent = reply.status;
+      if (image) URL.revokeObjectURL(image);
+      image = reply.data instanceof Blob ? URL.createObjectURL(reply.data) : null;
+      if (image) answer.replaceChildren(el('img', {src: image, alt: operation.summary}));
+      else if (reply.data === null) answer.textContent = 'Done';
+      else answer.replaceChildren(el('pre', {textContent: typeof reply.data === 'string' ? reply.data : JSON.stringify(reply.data, null, 2)}));
+      server.hidden = false;
+    } catch {
+      message.textContent = 'Orbit does not answer.';
+    }
+  }
+
+  const parameters = el('div', {className: 'part'});
+  for (const param of params) {
+    const {enum: options, default: initial, type, minimum, maximum} = param.schema;
+    let field;
+    if (options) field = el('select', {}, ...options.map(value => el('option', {value, textContent: value})));
+    else if (listed(param.name)) field = el('select');
+    else field = el('input', type === 'string' ? {type: 'text'} : {type: 'number', value: initial, min: minimum ?? '', max: maximum ?? ''});
+    fields[param.name] = field;
+    values[param.name] = field.value;
+    field.addEventListener('input', () => { values[param.name] = field.value; update(); if (field.tagName === 'SELECT' && param.in === 'path') loadAfter(inPath.indexOf(param.name) + 1); });
+    field.ariaLabel = param.name;
+    parameters.append(el('div', {className: 'param'},
+      el('div', {}, el('b', {}, param.name, ...(param.required ? [el('i', {textContent: ' *'})] : [])), el('small', {textContent: `${type} (${param.in})`})),
+      el('div', {}, ...(param.description ? [el('div', {className: 'muted', textContent: param.description})] : []), field)));
+  }
+  if (!params.length) parameters.append(el('span', {className: 'muted', textContent: 'No parameters'}));
+  if (body) {
+    const examples = content.examples;
+    if (examples) {
+      const pick = el('select', {ariaLabel: 'Example'}, ...Object.entries(examples).map(([value, example]) => el('option', {value, textContent: example.summary})));
+      pick.onchange = () => { body.value = JSON.stringify(examples[pick.value].value, null, 2); update(); };
+      body.value = JSON.stringify(Object.values(examples)[0].value, null, 2);
+      parameters.append(el('div', {}, el('div', {className: 'label', textContent: 'Example'}), pick));
+    }
+    body.oninput = update;
+    parameters.append(el('div', {}, el('div', {className: 'label', textContent: 'Request body (application/json)'}), body));
+  }
+  execute.onclick = send;
+  const actions = el('div', {className: 'actions'});
+  if (!stream) actions.append(execute);
+  if (body && spec.paths[path].get) actions.append(el('button', {textContent: 'Load current', onclick: async () => {
+    if (filled().includes('{')) return;
+    const reply = await call('GET', filled());
+    if (reply.ok) body.value = JSON.stringify(reply.data, null, 2);
+    else message.textContent = reply.data?.error ?? String(reply.status);
+    update();
+  }}));
+  if (reads && !path.match(/thumbnail|icon$/)) {
+    const repeat = el('input', {type: 'checkbox'});
+    const tick = async () => {
+      await send();
+      if (repeat.checked && details.open) timer = setTimeout(tick, 1000);
+    };
+    repeat.onchange = () => { clearTimeout(timer); if (repeat.checked) tick(); };
+    details.addEventListener('toggle', () => { if (!details.open) { clearTimeout(timer); repeat.checked = false; } });
+    actions.append(el('label', {}, repeat, 'Keep updating'));
+  }
+  actions.append(message);
+  parameters.append(actions);
+  const block = (label, node) => el('div', {}, el('div', {className: 'label', textContent: label}), node);
+  const responses = el('table', {}, el('tr', {}, el('th', {textContent: 'Code'}), el('th', {textContent: 'Description'})),
+    ...Object.entries(operation.responses).map(([status, response]) => el('tr', {}, el('td', {textContent: status}), el('td', {textContent: resolve(response).description}))));
+  details.append(el('div', {className: 'body'}, el('h3', {textContent: 'Parameters'}), parameters,
+    el('h3', {textContent: 'Responses'}),
+    el('div', {className: 'part'}, server, block('Curl', curl), block('Request URL', url),
+      ...(open && !path.match(/thumbnail|icon$/) ? [block('TCP/IP', tcp)] : []), block('Possible answers', responses))));
+  update();
+  if (!open || api?.enabled) loadAfter(0);
+}
+
+function render() {
+  document.getElementById('title').textContent = spec.info.title;
+  document.getElementById('version').textContent = spec.info.version;
+  document.getElementById('description').textContent = spec.info.description;
+  const tags = new Map(spec.tags.map(tag => {
+    const group = el('details', {className: 'tag', open: true}, el('summary', {}, el('h2', {textContent: tag.name}), el('span', {className: 'muted', textContent: tag.description})));
+    document.getElementById('tags').append(group);
+    return [tag.name, group];
+  }));
+  for (const [path, item] of Object.entries(spec.paths)) for (const method of METHODS) {
+    const operation = item[method];
+    if (!operation) continue;
+    const details = el('details', {className: `op ${method}`}, el('summary', {},
+      el('span', {className: 'method', textContent: method.toUpperCase()}),
+      el('span', {className: 'path', textContent: path}),
+      el('span', {className: 'text', textContent: operation.summary}),
+      ...(operation['x-live'] ? [el('span', {className: 'live', textContent: 'live'})] : [])));
+    details.dataset.search = `${operation.tags[0]} ${method} ${path} ${operation.summary} ${(operation.parameters ?? []).map(param => resolve(param).schema.enum?.join(' ') ?? '').join(' ')}`.toLowerCase();
+    details.addEventListener('toggle', () => { if (details.open && details.childElementCount === 1) operationBody(details, path, method, operation); });
+    tags.get(operation.tags[0]).append(details);
+  }
+}
+document.getElementById('server').textContent = location.origin;
+document.getElementById('tcp').textContent = api?.tcpPort ?? '';
+document.getElementById('off').hidden = Boolean(api?.enabled);
+document.getElementById('search').oninput = event => {
+  const words = event.target.value.toLowerCase().split(/\s+/).filter(Boolean);
+  for (const tag of document.querySelectorAll('.tag')) {
+    let any = false;
+    for (const operation of tag.querySelectorAll('.op')) {
+      operation.hidden = !words.every(word => operation.dataset.search.includes(word));
+      any ||= !operation.hidden;
+    }
+    tag.hidden = !any;
+    if (words.length && any) tag.open = true;
+  }
+};
+fetch('openapi.json', {cache: 'no-store'}).then(response => response.json()).then(data => { spec = data; render(); })
+  .catch(error => { document.getElementById('status').textContent = `The list of commands could not be loaded: ${error.message}`; });
+</script>
+</html>

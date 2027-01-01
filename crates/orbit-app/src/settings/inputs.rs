@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use super::rows::blur_on_outside;
 use super::ui::Field;
 use gpui::{prelude::*, AnyElement, Context, Entity, SharedString, Subscription, Window};
 use orbit_ui::controls::{
@@ -107,9 +108,14 @@ impl SettingsView {
         commit: impl Fn(&mut SettingsView, String, &mut Context<SettingsView>) + 'static,
     ) -> AnyElement {
         let state = self.field_state(key, value, window, cx, Rc::new(commit), false);
-        TextInput::new(SharedString::from(key.to_string()), &state)
-            .disabled(self.inputs.2)
-            .into_any_element()
+        blur_on_outside(
+            gpui::div().id(SharedString::from(format!("{key}-field"))),
+            &state,
+        )
+        .w_full()
+        .min_w_0()
+        .child(TextInput::new(SharedString::from(key.to_string()), &state).disabled(self.inputs.2))
+        .into_any_element()
     }
 
     /// A labelled number field with steppers; typed text commits on Enter and blur, a stepper press at once.
@@ -212,11 +218,21 @@ impl SettingsView {
         }));
         gpui::div()
             .flex()
+            .w_full()
             .items_center()
             .gap(cx.theme().metrics.space_xs)
-            .child(gpui::div().flex_1().child(
-                TextInput::new(SharedString::from(key.to_string()), &state).disabled(self.inputs.2),
-            ))
+            .child(
+                blur_on_outside(
+                    gpui::div().id(SharedString::from(format!("{key}-field"))),
+                    &state,
+                )
+                .flex_1()
+                .min_w_0()
+                .child(
+                    TextInput::new(SharedString::from(key.to_string()), &state)
+                        .disabled(self.inputs.2),
+                ),
+            )
             .child(toggle)
             .into_any_element()
     }

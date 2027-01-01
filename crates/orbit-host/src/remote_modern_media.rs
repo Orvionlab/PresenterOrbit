@@ -80,9 +80,24 @@ pub(super) fn handle(
         {
             playlist_detail(backend, MediaKind::Graphics, selector)
         }
-        ("GET", ["v1", "transport", "audio", "current"]) => transport_current(backend),
-        ("GET", ["v1", "transport", "audio", "play"]) => set_audio_transport(backend, "play"),
-        ("GET", ["v1", "transport", "audio", "pause"]) => set_audio_transport(backend, "pause"),
+        ("GET", ["v1", "transport", "audio", "current"]) => {
+            transport_current(backend, MediaKind::Audio)
+        }
+        ("GET", ["v1", "transport", "presentation", "current"]) => {
+            transport_current(backend, MediaKind::Graphics)
+        }
+        ("GET", ["v1", "transport", "audio", action @ ("play" | "pause")]) => {
+            set_transport(backend, MediaKind::Audio, action)
+        }
+        ("GET", ["v1", "transport", "presentation", action @ ("play" | "pause")]) => {
+            set_transport(backend, MediaKind::Graphics, action)
+        }
+        ("GET", ["v1", "trigger", "audio", direction @ ("next" | "previous")]) => {
+            navigate_playlist(backend, MediaKind::Audio, "active", direction)
+        }
+        ("GET", ["v1", "trigger", "media", direction @ ("next" | "previous")]) => {
+            navigate_media(backend, "active", *direction == "next")
+        }
         ("GET", ["v1", "audio", "playlist", selector, "trigger"]) => {
             trigger_playlist(backend, MediaKind::Audio, selector)
         }
@@ -94,6 +109,10 @@ pub(super) fn handle(
         {
             navigate_playlist(backend, MediaKind::Audio, selector, direction)
         }
+        (
+            "GET",
+            ["v1", "media", "playlist", selector, direction @ ("next" | "previous"), "trigger"],
+        ) => navigate_media(backend, selector, *direction == "next"),
         ("GET", ["v1", "audio", "playlist", playlist, item, "trigger"]) => {
             trigger_item(backend, MediaKind::Audio, playlist, item)
         }
@@ -447,10 +466,10 @@ fn active_media(status: &Value, kind: MediaKind) -> Result<(Value, Value), Strin
     Ok((playlist, identity(source_id, title, index)))
 }
 
-fn transport_current(backend: &dyn Backend) -> Result<Value, String> {
+fn transport_current(backend: &dyn Backend, kind: MediaKind) -> Result<Value, String> {
     let status = backend.full()?;
-    let audio = &status["audio"];
-    if audio["id"].is_null() {
+    let media = &status[kind.state_key()];
+    if media["id"].as_str().is_none_or(str::is_empty) {
         return Ok(json!({
             "uuid": "",
             "name": "",
@@ -460,14 +479,16 @@ fn transport_current(backend: &dyn Backend) -> Result<Value, String> {
             "is_playing": false
         }));
     }
-    let source_id = required_id(audio, "id", "There is no active audio item.")?;
+    let source_id = required_id(media, "id", "There is no active media item.")?;
     let asset = media_asset(&status, source_id)?;
-    if required_string(asset, "type", "Media item type is required.")? != "audio" {
-        return Err("The active transport item is not audio.".into());
+    let item_type = required_string(asset, "type", "Media item type is required.")?;
+    if !kind.accepts_item(item_type) {
+        return Err("The active transport item does not belong to this layer.".into());
     }
+    let still = item_type == "image";
     let title = required_string(asset, "title", "Media item title is required.")?;
     let artist = media_metadata::artist(asset)?;
-    let duration = match audio
+    let duration = match media
         .get("playback")
         .and_then(|playback| playback.get("duration"))
     {
@@ -475,12 +496,13 @@ fn transport_current(backend: &dyn Backend) -> Result<Value, String> {
             .as_f64()
             .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
             .ok_or("Audio playback duration is invalid.")?,
+        None if still => 0.0,
         None => asset_duration(backend, asset)?,
     };
-    let paused = audio
+    let paused = media
         .get("paused")
         .and_then(Value::as_bool)
-        .ok_or("Audio playback state is unavailable.")?;
+        .ok_or("Playback state is unavailable.")?;
     let item_uuid = identity(source_id, title, 0)["uuid"]
         .as_str()
         .ok_or("Media item UUID is unavailable.")?
@@ -489,19 +511,19 @@ fn transport_current(backend: &dyn Backend) -> Result<Value, String> {
         "uuid": item_uuid,
         "name": title,
         "artist": artist,
-        "audio_only": true,
+        "audio_only": kind == MediaKind::Audio,
         "duration": duration,
-        "is_playing": !paused
+        "is_playing": !paused && !still
     }))
 }
 
-fn set_audio_transport(backend: &dyn Backend, action: &str) -> Result<Value, String> {
+fn set_transport(backend: &dyn Backend, kind: MediaKind, action: &str) -> Result<Value, String> {
     let status = backend.full()?;
-    let audio = &status["audio"];
-    let id = required_id(audio, "id", "There is no active audio item.")?;
+    let media = &status[kind.state_key()];
+    let id = required_id(media, "id", "There is no active media item.")?;
     let selection_id = required_number(
-        audio.get("selectionId"),
-        "Audio playback occurrence is unavailable.",
+        media.get("selectionId"),
+        "Media playback occurrence is unavailable.",
     )?;
     backend.command(&json!({
         "command": "media",
@@ -511,6 +533,27 @@ fn set_audio_transport(backend: &dyn Backend, action: &str) -> Result<Value, Str
         "selectionId": selection_id
     }))?;
     Ok(Value::Null)
+}
+
+/// The item beside the live one in its media playlist. It stops at either end.
+fn navigate_media(backend: &dyn Backend, selector: &str, forward: bool) -> Result<Value, String> {
+    let status = backend.full()?;
+    let (_, items) = resolve_playlist_assets(&status, MediaKind::Graphics, selector)?;
+    let live = active_source_id(&status, MediaKind::Graphics)?;
+    let next = items
+        .iter()
+        .position(|item| item["id"] == live)
+        .and_then(|index| {
+            if forward {
+                index.checked_add(1)
+            } else {
+                index.checked_sub(1)
+            }
+        })
+        .and_then(|index| items.get(index))
+        .ok_or("The media playlist has no further item.")?;
+    let id = required_id(next, "id", "Media item identity is required.")?;
+    trigger_source_item(backend, &status, id)
 }
 
 fn trigger_playlist(

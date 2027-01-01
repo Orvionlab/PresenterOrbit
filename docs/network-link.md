@@ -4,9 +4,9 @@ Network Link connects Presenter Orbit computers into a group. Any member can tri
 
 ## Connect computers
 
-1. On every computer, open **Settings → Remote**, enable Remote Control and set a nonempty password.
+1. On every computer, open **Settings → Remote control**, enable Network and **Orbit connections**, and set a nonempty Orbit connections password.
 2. Use **Connect computers → Find computers** to list computers on the local IPv4 network. Select a computer, or enter its host and port manually.
-3. Enter that computer's remote password and its group name. If neither computer has a group, choose a new name. Select **Connect to group**. Both computers save an outgoing connection to the other, using their own remote passwords for the return connection. Discovery does not expose passwords or grant access.
+3. Enter that computer's Orbit connections password and its group name. If neither computer has a group, choose a new name. Select **Connect to group**. Both computers save an outgoing connection to the other, using their own Orbit connections passwords for the return connection. Discovery does not expose passwords or grant access.
 4. Connect additional computers to a member of the same group. Accepted commands propagate through the connected group while retaining the original sender and sequence. Replay protection prevents forwarding loops and repeated execution. Every member can take control; there is no fixed master.
 5. Refresh delivery status to inspect confirmation or an error. The individual connection list supports deliberate one-way/manual connections as well as removing outgoing connections. Disable Network Link to stop receiving and sending. To switch groups, disable the link and remove the old connections first.
 

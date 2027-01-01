@@ -1,6 +1,6 @@
 # Orbit HTTP API v1
 
-Enable Network and ProPresenter Remote in app settings, and set the network port and Remote password. The default network port is 48321 and is shared by the browser/HTTP API, current ProPresenter Remote and Stage App. Every Remote HTTP status and command request requires HTTP Basic authentication with username `presenter-orbit` and the Remote password. Disabling Network closes LAN access and mobile/TCP sessions and suspends Network Link delivery without erasing its configuration. Remote and Stage App can be switched independently. The services use the local network; use a trusted network. This HTTP API is an Orbit API; the separate [ProPresenter Remote and Stage Display WebSocket](#propresenter-remote-and-stage-display-websocket) paths support the current mobile clients.
+Enable Network and Orbit connections under Settings → Remote control, and set the network port and the Orbit connections password. The default network port is 48321 and is shared by the browser/HTTP API, current ProPresenter Remote and Stage App. Every Remote HTTP status and command request requires HTTP Basic authentication with username `presenter-orbit` and the Orbit connections password, or with the web remote sign-in described below. Disabling Network closes LAN access and mobile/TCP sessions and suspends Network Link delivery without erasing its configuration. Remote, Stage App, the web remote and Orbit connections each have their own switch and password. The services use the local network; use a trusted network. This HTTP API is an Orbit API; the separate [ProPresenter Remote and Stage Display WebSocket](#propresenter-remote-and-stage-display-websocket) paths support the current mobile clients.
 
 The native server handles one request per TCP connection and explicitly returns
 `Connection: close`. Clients must open another connection for subsequent
@@ -10,6 +10,8 @@ target selection, live feedback and queued-command completion.
 
 The separate [Stream Deck plugin](../integrations/streamdeck-orbit/README.md)
 offers direct keypad controls and live key feedback without Companion.
+
+While Network is on, `/v1/doc/index.html` on the network port documents the ProPresenter routes and the Orbit HTTP API without a sign-in, and can send them. The routes come from `crates/orbit-host/src/remote-openapi.json`; update it when a route changes.
 
 ## Local MCP
 
@@ -372,7 +374,7 @@ Status adds `timerDefinitions` (`id`, `name`, `type`, `durationSeconds`, `allows
 
 A workspace change before acknowledgement produces `error`. If the renderer has not acknowledged execution within 30 seconds, polling returns `unconfirmed` and does not retry or cancel the command. Late acknowledgement may still replace that unconfirmed view with a result. The server retains the latest 100 request results in memory; unknown, evicted or restarted-server IDs return `404`. Terminal acknowledged results retain their original workspace identity.
 
-Open `/` on the configured remote port for the authenticated browser operator panel. It shows the live presentation, slide/item navigation, clear-all, available Audience Looks and macros, disables macros with no enabled actions, and displays acceptance and execution feedback separately. Macro runs are tracked in a list below the macro buttons (running, completed, or the aggregated failure), without blocking other controls. The browser also lists exact live arrangement cues, timer start/stop/reset, prop show/clear, and clear-layer buttons. Cue requests carry the live presentation, playlist-entry, and arrangement-occurrence identities from status; a changed presentation or removed/disabled occurrence is rejected. Synchronous feedback includes the committed native revision. The live cue section follows the current presentation; the Library section independently opens other library presentations for cue triggering. Capture controls start supported presets and stop the native encoder. The status response includes `recordingPresets` (`id`, `title`, `enabled`) and authoritative `captureStatus` with active/finalizing flags, output path, frame/byte counters and asynchronous encoder/source errors. Start confirms recording began; it does not promise later success. Poll status through finalization. Capture responses include `captureStatus`; failures are reported explicitly. A preset can include audio and a stream destination; Orbit reads the stream key it saved for that preset.
+Open `/` on the configured remote port for the authenticated browser operator panel. The web remote has its own switch, username (default `presenter-orbit`) and password. Only that sign-in opens `/`; it also authorizes the status, event and command requests the page makes, but not the `/api/v1/link/` requests of linked computers. Companion, Stream Deck and linked computers use the Orbit connections password. It shows the live presentation, slide/item navigation, clear-all, available Audience Looks and macros, disables macros with no enabled actions, and displays acceptance and execution feedback separately. Macro runs are tracked in a list below the macro buttons (running, completed, or the aggregated failure), without blocking other controls. The browser also lists exact live arrangement cues, timer start/stop/reset, prop show/clear, and clear-layer buttons. Cue requests carry the live presentation, playlist-entry, and arrangement-occurrence identities from status; a changed presentation or removed/disabled occurrence is rejected. Synchronous feedback includes the committed native revision. The live cue section follows the current presentation; the Library section independently opens other library presentations for cue triggering. Capture controls start supported presets and stop the native encoder. The status response includes `recordingPresets` (`id`, `title`, `enabled`) and authoritative `captureStatus` with active/finalizing flags, output path, frame/byte counters and asynchronous encoder/source errors. Start confirms recording began; it does not promise later success. Poll status through finalization. Capture responses include `captureStatus`; failures are reported explicitly. A preset can include audio and a stream destination; Orbit reads the stream key it saved for that preset.
 
 
 The Media Bin and Audio Bin sections browse persisted media libraries (including playlist item-file membership and graphics ordering) and trigger exact managed media IDs. Status includes mediaBins with id/title/items; each item exposes only id/title/type, never local source paths. Image/video triggers select the media layer; audio triggers select the independent music layer. Each trigger creates a new selection occurrence and resumes its layer while retaining cue, look and opposite-layer state. The current saved asset settings are adopted through the established native selection helpers.
@@ -407,7 +409,7 @@ These controls execute synchronously through the native ticker runtime, independ
 
 ## Using Bitfocus Companion
 
-The [Companion module](../integrations/companion-orbit/README.md) covers this API with exact targets and live feedback. This section describes the alternative, a generic HTTP client. Orbit does not emulate the ProPresenter 7 HTTP API (its ProPresenter Remote WebSocket listener is described below). The `companion-module-renewedvision-propresenter` module cannot be pointed at Orbit: Orbit does not serve ProPresenter paths such as `/v1/trigger/next` or `/v1/status/updates`, and this API has no WebSocket channel; push feedback is the Orbit-specific event stream described below. Use a generic HTTP client (for example the Generic HTTP module, or any module that can send an HTTP request with a custom header). The contract below is taken from `crates/orbit-host/src/remote.rs`. The generic client has not been exercised against a running Companion instance, and the Generic HTTP module's option names depend on its version, so check them in your installed module.
+The [Companion module](../integrations/companion-orbit/README.md) covers this API with exact targets and live feedback. This section describes the alternative, a generic HTTP client. Orbit does not emulate the complete ProPresenter 7 HTTP API. The `companion-module-renewedvision-propresenter` module cannot be pointed at Orbit: the optional [ProPresenter API](#propresenter-api) covers the live commands but not `/v1/status/updates`, and this API has no WebSocket channel; push feedback is the Orbit-specific event stream described below. Use a generic HTTP client (for example the Generic HTTP module, or any module that can send an HTTP request with a custom header). The contract below is taken from `crates/orbit-host/src/remote.rs`. The generic client has not been exercised against a running Companion instance, and the Generic HTTP module's option names depend on its version, so check them in your installed module.
 
 Connection:
 
@@ -444,7 +446,7 @@ Button actions bound to a target. Read the ids from `GET /api/v1/status` (`timer
 
 Feedback. `GET /api/v1/events` is a server-sent-event stream with the same authentication. It sends `event: status` with the `GET /api/v1/status` JSON on one `data:` line when it opens and again whenever that JSON changes (`serverTimeMs` alone does not count); workspace catalog changes are picked up within about a second. Idle streams get a `: keepalive` comment every 15 seconds. At most four streams are open at once; a fifth gets `503`. Streams close when Remote is stopped or its settings change, so clients must reconnect. `GET /api/v1/commands/{requestId}` reports the result of a queued Look, macro, message, stage layout or clear group request (`requestId` comes from its `202` response). A `200` response means native state was accepted; `202` means queued and not yet executed; `400` is an invalid or unavailable target; `401` is bad credentials.
 
-Not provided on this HTTP API: ProPresenter path compatibility.
+ProPresenter paths are a separate, opt-in API: see [ProPresenter API](#propresenter-api).
 
 ## ProPresenter Remote and Stage Display WebSocket
 
@@ -688,9 +690,21 @@ trusted network.
 Stage displays are pushed a new `fv` when the current or next slide, its notes or the stage message change, and `{"acn":"sys","txt":...}` when the minute changes. Timers (`tmr`), live slide images and static slide image URLs are not provided. Status `currentSlide`, `previousSlide` and `nextSlide` now also carry `notes`.
 
 
-## Direct TCP/IP
+## ProPresenter API
 
-Enable TCP/IP under Network settings and choose its separate port (default 48323). It must differ from the shared network port. The master Network switch controls this listener too. This is an opt-in, unauthenticated local-network socket; the mobile app passwords apply to Remote and Stage App, not TCP/IP.
+One switch under Settings → Remote control opens the routes of the current Remote both as web addresses on the network port and over TCP/IP.
+
+`/v1/doc/index.html` lists every route and can run it. The page reads `/v1/doc/openapi.json`, an OpenAPI 3 description that Postman and similar programs can import; its source is `crates/orbit-host/src/remote-openapi.json`. Add a new route there too.
+
+Beyond the routes of the Remote it has whole-presentation, group and playlist-entry triggers, `/v1/trigger/*`, selection (`/focus`), the announcements player, media clocks, screens, recording, video inputs, masks and thumbnails. `/v1/capture/start` works when the workspace has exactly one usable recording preset. `/v1/status/screens` has no screen size.
+
+Not available: creating, changing or deleting workspace content (except a timer), themes, selecting a media or audio playlist, auto-advance, pausing the auto-clear of a prop, announcement timelines and the live announcement playlist, recording settings, `/v1/find_my_mouse` and `/v1/status/updates`.
+
+As a web address, `GET /v1/macros` answers `200` with the data itself, `204` for a command without data, and `400`, `403` or `404` with `{"error":"..."}`. A PUT or POST body is JSON. `chunked=true` is rejected; changes are only streamed over TCP/IP. There is no password. Requests that a browser marks as coming from another site are refused and the answers carry no CORS headers; a browser on a plain HTTP address does not mark every request, so use a trusted network.
+
+### Direct TCP/IP
+
+Enable the ProPresenter API and choose the separate TCP port (default 48323). It must differ from the shared network port. The master Network switch controls this listener too. This is an opt-in, unauthenticated local-network socket; the mobile app passwords apply to Remote and Stage App, not TCP/IP.
 
 Requests and responses are single-line JSON terminated by CRLF, following [Renewed Vision’s TCP/IP envelope](https://support.renewedvision.com/hc/en-us/articles/31606866768147-TCP-IP-Connections-with-ProPresenter-API):
 
@@ -700,7 +714,7 @@ Requests and responses are single-line JSON terminated by CRLF, following [Renew
 {"url":"v1/timers/current","chunked":true}
 ```
 
-`url` selects an existing current-Remote compatibility route described above. `method` defaults to GET without a body and POST with a body. `chunked` must be a boolean; only supported read-only routes can subscribe. Replies preserve `url` and contain `data` or `error`. Successful commands without response data do not emit a reply. Subscription updates use the same envelope and publish changed values. Unsupported routes return an explicit error; this does not add the full ProPresenter authoring API.
+`url` selects an existing current-Remote compatibility route described above. `method` defaults to GET without a body and POST with a body. `chunked` must be a boolean; only the routes marked `x-live` in the description can subscribe. Replies preserve `url` and contain `data` or `error`. Successful commands without response data do not emit a reply. Subscription updates use the same envelope and publish changed values. Unsupported routes return an explicit error; this does not add the full ProPresenter authoring API.
 
 Connections are limited to eight, messages to 64 KiB, partial frames to five seconds and subscriptions to 64 per connection. Disabling TCP/IP or Network closes existing TCP connections. Route execution uses the same native validation and command paths as the current Remote app.
 

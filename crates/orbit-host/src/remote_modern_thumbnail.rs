@@ -93,7 +93,7 @@ enum ImageTarget {
     ThemeSlide(String, String),
 }
 
-pub(super) fn handle(
+pub(in super::super) fn handle(
     backend: &dyn Backend,
     target: &str,
     accept: Option<&str>,

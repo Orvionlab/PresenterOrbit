@@ -177,6 +177,9 @@ fn workspace_catalog(
             .ok_or_else(|| format!("Workspace {field} must be an array."))?;
         modern.insert(field.to_string(), json!(entries));
     }
+    modern.insert("groupSettings".into(), workspace["groupSettings"].clone());
+    // Only names: an input's source can hold a network address.
+    modern.insert("videoInputs".into(), json!(summarize("videoInputs")?));
     // ProPresenter Remote only lists audio inside playlists, so audio without a library gets a virtual one.
     let unfiled_audio = catalog["mediaBins"][0]["items"]
         .as_array()

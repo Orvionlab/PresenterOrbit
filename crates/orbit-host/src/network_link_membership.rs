@@ -118,7 +118,7 @@ fn join(app: &Host, request: JoinRequest) -> Result<NetworkLinkSettings, String>
         .lock()
         .map_err(|_| "Remote server is unavailable.")?
         .link_connection()?
-        .ok_or("Enable password-protected Remote Control before joining a Network Link group.")?;
+        .ok_or("Enable Orbit connections with a password before joining a Network Link group.")?;
     let invitation = Invitation {
         protocol: "orbit-link-membership/1".into(),
         id: id.clone(),

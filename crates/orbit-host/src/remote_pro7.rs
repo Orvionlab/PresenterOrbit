@@ -65,6 +65,8 @@ pub(super) trait Backend: Send + Sync {
     }
     /// Runs an HTTP API command; `Err` carries the rejection reason.
     fn command(&self, command: &Value) -> Result<Value, String>;
+    /// The clock of the audio or video that plays on the program now.
+    fn playback(&self, music: bool) -> Result<Value, String>;
     fn media_metadata(&self, _asset: &Value) -> Result<Value, String> {
         Err("Media item duration metadata is unavailable from its source.".into())
     }
@@ -149,7 +151,13 @@ impl Backend for AppBackend {
     }
 
     fn command(&self, command: &Value) -> Result<Value, String> {
-        let (outcome, body) = execute_command(&self.app, &self.shared, command.clone(), false);
+        // ProPresenter starts video inputs from its API; the Orbit command API leaves them to the operator.
+        let (outcome, body) = execute_command(
+            &self.app,
+            &self.shared,
+            command.clone(),
+            command["command"] == "videoInput",
+        );
         if matches!(outcome, CommandOutcome::Applied | CommandOutcome::Queued)
             && body.get("ok") != Some(&json!(false))
         {
@@ -160,6 +168,24 @@ impl Backend for AppBackend {
                 str::to_string,
             ))
         }
+    }
+
+    fn playback(&self, music: bool) -> Result<Value, String> {
+        let snapshot = {
+            let state = self.app.state::<crate::AppState>();
+            let coordinator = crate::lock_output_snapshot_state(&state.output_snapshot)?;
+            coordinator
+                .cache
+                .as_ref()
+                .ok_or("Native output has not accepted a snapshot yet.")?
+                .snapshot
+                .clone()
+        };
+        let clock = (self.app.state::<crate::ProgramPlayback>().read)(&self.app, &snapshot, music)?;
+        if clock.is_null() {
+            return Err("Nothing is playing on this layer.".into());
+        }
+        Ok(clock)
     }
 
     fn status_generation(&self) -> Option<u64> {

@@ -128,6 +128,48 @@ fn request(session: &mut modern::Session, backend: &dyn Backend, bytes: &[u8]) -
     }
 }
 
+/// One request of the same routes over HTTP. Changes are only streamed over TCP/IP.
+pub(in super::super) fn http(
+    backend: &dyn Backend,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> Result<Value, String> {
+    let streaming = path.split_once('?').is_some_and(|(_, query)| {
+        url::form_urlencoded::parse(query.as_bytes())
+            .any(|(name, value)| name == "chunked" && value != "false")
+    });
+    if streaming {
+        return Err("Use TCP/IP to receive changes; web addresses answer once.".into());
+    }
+    let mut message = json!({ "url": path.trim_start_matches('/'), "method": method });
+    if !body.is_empty() {
+        message["body"] =
+            serde_json::from_slice(body).map_err(|_| "The request body must be JSON.")?;
+    }
+    let mut reply = modern::Session::new("").receive_plain(backend, message)?;
+    match reply["error"].as_str() {
+        Some(error) => Err(error.to_string()),
+        None => Ok(reply["data"].take()),
+    }
+}
+
+/// The type and bytes of a thumbnail or icon, or nothing when the path names no image.
+pub(in super::super) fn image(
+    backend: &dyn Backend,
+    method: &str,
+    path: &str,
+) -> Option<Result<(&'static str, Vec<u8>), String>> {
+    let (route, _) = path.split_once('?').unwrap_or((path, ""));
+    let named = route.ends_with("/thumbnail")
+        || route.ends_with("/icon")
+        || route.rsplit('/').nth(1) == Some("thumbnail");
+    (method == "GET" && named).then(|| {
+        modern::thumbnail::handle(backend, path.trim_start_matches('/'), None)
+            .map(|image| (image.content_type, image.body))
+    })
+}
+
 fn send(stream: &mut TcpStream, reply: &Value) -> std::io::Result<()> {
     if reply.get("data") == Some(&Value::Null) {
         return Ok(());

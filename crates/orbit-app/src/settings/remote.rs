@@ -1,7 +1,9 @@
 //! The Remote panel. An edit is merged into the saved remote settings; the host validates ports and passwords.
 
 use gpui::{div, prelude::*, AnyElement, Context, Window};
-use orbit_ui::controls::{ActionButton, ButtonVariant, Disclosure, ToggleSwitch};
+use orbit_ui::controls::{
+    ActionButton, ButtonVariant, Disclosure, Select, SelectOption, ToggleSwitch,
+};
 use orbit_ui::{ActiveTheme, Translator};
 use qrcodegen::{QrCode, QrCodeEcc};
 use serde_json::{json, Value};
@@ -23,6 +25,30 @@ pub struct Remote {
 }
 
 impl Remote {
+    /// The saved address, else the current address of the saved adapter, the default route or the first adapter.
+    fn shared_address(&self, remote: &Value) -> Option<Result<String, String>> {
+        let (Some(address), Some(adapters)) = (&self.address, &self.adapters) else {
+            return None;
+        };
+        let Ok(adapters) = adapters else {
+            return Some(address.clone());
+        };
+        let saved = |(name, _): &&(String, String)| remote["sharedAdapter"] == name.as_str();
+        Some(
+            adapters
+                .iter()
+                .find(|adapter| saved(adapter) && remote["sharedAddress"] == adapter.1.as_str())
+                .or_else(|| adapters.iter().find(saved))
+                .or_else(|| {
+                    let default = address.as_ref().ok()?;
+                    adapters.iter().find(|(_, ip)| ip == default)
+                })
+                .or_else(|| adapters.first())
+                .map(|(_, ip)| ip.clone())
+                .ok_or_else(|| "No local network address is available.".to_string()),
+        )
+    }
+
     fn browser_qr(&mut self, url: &str, cx: &gpui::App) -> AnyElement {
         let code = match &self.qr {
             Some((cached, code)) if cached == url => Rc::clone(code),
@@ -163,22 +189,22 @@ impl SettingsView {
         })
     }
 
-    fn browser_remote(&mut self, remote: &Value, cx: &mut Context<Self>) -> gpui::Div {
-        let t = *cx.global::<Translator>();
-        let metrics = cx.theme().metrics;
-        let port = valid_port(&remote["port"].to_string());
-        let ready = remote["enabled"] == true
-            && remote["proPresenterEnabled"] == true
-            && remote["password"].as_str().is_some_and(|s| !s.is_empty())
-            && port.is_some();
-        let open = ActionButton::new("remote-open-browser", t.t("settings.remote.browser.open"))
+    /// A button that opens a page of Orbit's own listener on this computer; disabled without a port.
+    fn local_page(
+        id: &'static str,
+        label: String,
+        port: Option<u16>,
+        path: &'static str,
+        cx: &mut Context<Self>,
+    ) -> ActionButton {
+        ActionButton::new(id, label)
             .variant(ButtonVariant::Secondary)
-            .disabled(!ready)
+            .disabled(port.is_none())
             .on_click(cx.listener(move |view, _, _, cx| {
                 if let Some(port) = port {
                     view.host_call(
                         "openExternalUrl",
-                        vec![json!(format!("http://127.0.0.1:{port}/"))],
+                        vec![json!(format!("http://127.0.0.1:{port}/{path}"))],
                         cx,
                         |view, result, cx| {
                             if let Err(error) = result {
@@ -187,7 +213,25 @@ impl SettingsView {
                         },
                     );
                 }
-            }));
+            }))
+    }
+
+    fn browser_remote(&mut self, remote: &Value, cx: &mut Context<Self>) -> gpui::Div {
+        let t = *cx.global::<Translator>();
+        let metrics = cx.theme().metrics;
+        let port = valid_port(&remote["port"].to_string());
+        let shown = remote["enabled"] == true && remote["browserEnabled"] == true && port.is_some();
+        let ready = shown
+            && remote["browserPassword"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty());
+        let open = Self::local_page(
+            "remote-open-browser",
+            t.t("settings.remote.browser.open"),
+            port.filter(|_| ready),
+            "",
+            cx,
+        );
         let mut qr = None;
         let controls = div()
             .flex()
@@ -195,9 +239,8 @@ impl SettingsView {
             .flex_1()
             .min_w_0()
             .gap(metrics.space_sm)
-            .child(div().flex().items_center().child(open))
-            .when(ready, |row| {
-                let address = match (&self.remote.address, port) {
+            .when(shown, |column| {
+                let address = match (self.remote.shared_address(remote), port) {
                     (Some(Ok(ip)), Some(port)) => {
                         let url = format!("http://{ip}:{port}/");
                         qr = Some(self.remote.browser_qr(&url, cx));
@@ -206,22 +249,26 @@ impl SettingsView {
                     (None, _) => t.t("settings.remote.addressLoading"),
                     _ => t.t("settings.remote.addressUnavailable"),
                 };
-                row.child(div().text_size(metrics.font_sm).child(address))
+                column.child(div().text_size(metrics.font_sm).child(address))
             })
             .child(muted(
-                t.t(if qr.is_some() {
+                t.t(if ready {
                     "settings.remote.browser.sharedHelp"
-                } else if ready {
-                    "settings.remote.browser.login"
+                } else if shown {
+                    "settings.remote.browser.needsPassword"
                 } else {
                     "settings.remote.browser.setup"
                 }),
                 cx,
-            ));
+            ))
+            .child(div().flex().items_center().child(open));
         div()
             .flex()
             .items_center()
             .gap(metrics.space_md)
+            .rounded(metrics.radius_sm)
+            .bg(cx.theme().colors.panel_bg_strong)
+            .p(metrics.space_md)
             .child(controls)
             .children(qr)
     }
@@ -232,16 +279,55 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         #[cfg(not(test))]
-        self.load_remote_address(cx);
+        {
+            self.load_remote_address(cx);
+            self.load_network_adapters(cx);
+        }
         let t = *cx.global::<Translator>();
         let settings = self.settings(cx);
         let remote = settings["remoteSettings"].clone();
         let text = |key: &str| remote[key].as_str().unwrap_or("").to_string();
         let enabled = remote["enabled"] == json!(true);
-        let address = match &self.remote.address {
-            Some(Ok(address)) => address.clone(),
+        let address_label = match self.remote.shared_address(&remote) {
+            Some(Ok(address)) => address,
             Some(Err(_)) => t.t("settings.remote.addressUnavailable"),
             None => t.t("settings.remote.addressLoading"),
+        };
+        let adapters = match &self.remote.adapters {
+            Some(Ok(adapters)) if adapters.len() > 1 => Some(adapters),
+            _ => None,
+        };
+        let several_networks = adapters.is_some();
+        let address = match adapters {
+            Some(adapters) => {
+                let weak = cx.weak_entity();
+                let adapters = adapters.clone();
+                let options = adapters
+                    .iter()
+                    .map(|(name, ip)| SelectOption::new(ip.clone(), format!("{name}: {ip}")))
+                    .collect();
+                Select::new("remote-address", options, address_label)
+                    .label(t.t("settings.remote.address"))
+                    .disabled(!enabled)
+                    .on_change(move |ip, _, cx| {
+                        let Some((name, _)) = adapters.iter().find(|(_, known)| *known == ip)
+                        else {
+                            return;
+                        };
+                        weak.update(cx, |view, cx| {
+                            view.patch_remote(
+                                json!({ "sharedAdapter": name, "sharedAddress": ip }),
+                                cx,
+                            )
+                        })
+                        .ok();
+                    })
+                    .into_any_element()
+            }
+            None => div()
+                .id("remote-address")
+                .child(address_label)
+                .into_any_element(),
         };
         let toggle = self.remote_toggle(
             "remote-enabled",
@@ -293,6 +379,29 @@ impl SettingsView {
                 view.patch_remote(json!({ "proPresenterStagePassword": password }), cx)
             },
         );
+        let browser_username = self.text_control(
+            "remote-browser-username",
+            &text("browserUsername"),
+            window,
+            cx,
+            |view, name, cx| view.patch_remote(json!({ "browserUsername": name }), cx),
+        );
+        let browser_password = self.password_control(
+            "remote-browser-password",
+            t.t("settings.remote.browser.password"),
+            &text("browserPassword"),
+            window,
+            cx,
+            |view, password, cx| view.patch_remote(json!({ "browserPassword": password }), cx),
+        );
+        let api_password = self.password_control(
+            "remote-api-password",
+            t.t("settings.remote.api.password"),
+            &text("apiPassword"),
+            window,
+            cx,
+            |view, password, cx| view.patch_remote(json!({ "apiPassword": password }), cx),
+        );
         let tcp_port = self.number_control(
             "remote-tcp-port",
             &remote["tcpPort"].to_string(),
@@ -312,6 +421,13 @@ impl SettingsView {
         } else {
             div().into_any_element()
         };
+        let api_docs = Self::local_page(
+            "remote-api-docs",
+            t.t("settings.remote.tcp.docs"),
+            valid_port(&remote["port"].to_string()).filter(|_| enabled),
+            "v1/doc/index.html",
+            cx,
+        );
         let link_weak = cx.weak_entity();
         let pro_toggle = self
             .remote_toggle(
@@ -328,6 +444,24 @@ impl SettingsView {
                 t.t("settings.remote.stage.enabled"),
                 remote["stageEnabled"] == json!(true),
                 "stageEnabled",
+                cx,
+            )
+            .disabled(!enabled);
+        let browser_toggle = self
+            .remote_toggle(
+                "remote-browser-enabled",
+                t.t("settings.remote.browser.enabled"),
+                remote["browserEnabled"] == json!(true),
+                "browserEnabled",
+                cx,
+            )
+            .disabled(!enabled);
+        let api_toggle = self
+            .remote_toggle(
+                "remote-api-enabled",
+                t.t("settings.remote.api.enabled"),
+                remote["apiEnabled"] == json!(true),
+                "apiEnabled",
                 cx,
             )
             .disabled(!enabled);
@@ -437,9 +571,16 @@ impl SettingsView {
                 .child(settings_row(
                     "remote-address-row",
                     t.t("settings.remote.address"),
-                    div().id("remote-address").child(address).into_any_element(),
+                    address,
                     false,
                 ))
+                .when(several_networks, |this| {
+                    this.child(
+                        muted(t.t("settings.remote.addressHelp"), cx)
+                            .px(theme.metrics.space_md)
+                            .pb(theme.metrics.space_sm),
+                    )
+                })
                 .child(settings_row(
                     "remote-port-row",
                     t.t("settings.remote.port"),
@@ -473,6 +614,19 @@ impl SettingsView {
                     .gap(theme.metrics.space_lg)
                     .when(!enabled, |this| this.opacity(0.5))
                     .child(
+                        section(
+                            h4(t.t("settings.remote.api.title")),
+                            app_row(
+                                t.t("settings.remote.enable"),
+                                t.t("settings.remote.password"),
+                                api_password,
+                                gpui::px(310.),
+                                api_toggle,
+                            ),
+                        )
+                        .child(muted(t.t("settings.remote.api.help"), cx)),
+                    )
+                    .child(
                         div()
                             .rounded(theme.metrics.radius_sm)
                             .bg(theme.colors.panel_bg_strong)
@@ -494,44 +648,66 @@ impl SettingsView {
                                 .child(link),
                             ),
                     )
-                    .child(section(
-                        h4(t.t("settings.remote.proPresenter.title")),
-                        app_row(
-                            t.t("settings.remote.enable"),
-                            t.t("settings.remote.password"),
-                            pro_password,
-                            gpui::px(310.),
-                            pro_toggle,
-                        ),
-                    ))
-                    .child(section(
-                        h4(t.t("settings.remote.browser.title")),
-                        self.browser_remote(&remote, cx),
-                    ))
                     .child(
                         section(
-                            h4(t.t("settings.remote.stage.title")),
+                            h4(t.t("settings.remote.browser.title")),
+                            panel(vec![
+                                settings_row(
+                                    "remote-browser-enabled-row",
+                                    t.t("settings.remote.enable"),
+                                    browser_toggle.bare().into_any_element(),
+                                    true,
+                                ),
+                                settings_row(
+                                    "remote-browser-username-row",
+                                    t.t("settings.remote.browser.username"),
+                                    browser_username,
+                                    false,
+                                ),
+                                settings_row(
+                                    "remote-browser-password-row",
+                                    t.t("settings.remote.password"),
+                                    browser_password,
+                                    false,
+                                ),
+                            ]),
+                        )
+                        .child(self.browser_remote(&remote, cx)),
+                    )
+                    .child(
+                        section(
+                            h4(t.t("settings.remote.proPresenter.title")),
                             app_row(
-                                t.t("settings.remote.enable"),
+                                t.t("settings.remote.proPresenter.remoteApp"),
                                 t.t("settings.remote.password"),
-                                stage_password,
+                                pro_password,
                                 gpui::px(310.),
-                                stage_toggle,
+                                pro_toggle,
                             ),
                         )
+                        .child(app_row(
+                            t.t("settings.remote.stage.title"),
+                            t.t("settings.remote.password"),
+                            stage_password,
+                            gpui::px(310.),
+                            stage_toggle,
+                        ))
                         .child(muted(t.t("settings.remote.proPresenter.description"), cx)),
                     )
-                    .child(section(
-                        h4(t.t("settings.remote.tcp.title")),
-                        app_row(
-                            t.t("settings.remote.enable"),
-                            t.t("settings.remote.port"),
-                            tcp_port,
-                            gpui::px(160.),
-                            tcp_toggle,
-                        ),
-                    ))
-                    .child(muted(t.t("settings.remote.tcp.help"), cx)),
+                    .child(
+                        section(
+                            h4(t.t("settings.remote.tcp.title")),
+                            app_row(
+                                t.t("settings.remote.enable"),
+                                t.t("settings.remote.tcp.port"),
+                                tcp_port,
+                                gpui::px(200.),
+                                tcp_toggle,
+                            ),
+                        )
+                        .child(muted(t.t("settings.remote.tcp.help"), cx))
+                        .child(div().flex().child(api_docs)),
+                    ),
             )
             .into_any_element()
     }

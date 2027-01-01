@@ -105,7 +105,7 @@
   "@collab.duration": { "description": "Label of how long an invited computer keeps access." },
   "collab.computers": "Computers on this network",
   "@collab.computers": { "description": "Heading above the Presenter Orbit computers found on the local network." },
-  "collab.noComputers": "No computers found. A computer is only visible here when Settings > Remote control is enabled on it with a password. You can always join with an invitation, even if this list is empty.",
+  "collab.noComputers": "No computers found. A computer is only visible here when Settings > Remote control > Orbit connections is enabled on it with a password. You can always join with an invitation, even if this list is empty.",
   "@collab.noComputers": { "description": "Shown when discovery finds no computers, with the condition for a computer to be found." },
   "collab.joinedCopy": "Someone else's workspace",
   "@collab.joinedCopy": { "description": "Status prefix of a workspace that was joined through an invitation." },
@@ -1743,7 +1743,7 @@
   "@settings.remote.tcp.enabled": {
     "description": "tcp.enabled in the network settings panel."
   },
-  "settings.remote.tcp.enabled": "Enable TCP/IP",
+  "settings.remote.tcp.enabled": "Enable ProPresenter API",
   "@settings.remote.showPassword": {
     "description": "showPassword in the network settings panel."
   },
@@ -1752,6 +1752,54 @@
     "description": "hidePassword in the network settings panel."
   },
   "settings.remote.hidePassword": "Hide password",
+  "@settings.remote.addressHelp": {
+    "description": "Shown below the address picker when the computer is on several networks."
+  },
+  "settings.remote.addressHelp": "Orbit can be reached at all of these addresses. Choose the network your phone or tablet is on. The web address and QR code below use this choice.",
+  "@settings.remote.browser.username": {
+    "description": "Label of the web remote username field."
+  },
+  "settings.remote.browser.username": "Username",
+  "@settings.remote.proPresenter.remoteApp": {
+    "description": "Row label of the ProPresenter Remote app, next to the Stage App row."
+  },
+  "settings.remote.proPresenter.remoteApp": "Remote app",
+  "@settings.remote.browser.enabled": {
+    "description": "Accessible name of the web remote switch."
+  },
+  "settings.remote.browser.enabled": "Enable web remote",
+  "@settings.remote.browser.password": {
+    "description": "Names the web remote password field."
+  },
+  "settings.remote.browser.password": "Web remote password",
+  "@settings.remote.api.title": {
+    "description": "Section title for Companion, Stream Deck and linked computers."
+  },
+  "settings.remote.api.title": "Orbit connections",
+  "@settings.remote.api.enabled": {
+    "description": "Accessible name of the Orbit connections switch."
+  },
+  "settings.remote.api.enabled": "Enable Orbit connections",
+  "@settings.remote.api.password": {
+    "description": "Names the Orbit connections password field."
+  },
+  "settings.remote.api.password": "Orbit connections password",
+  "@settings.remote.api.help": {
+    "description": "Names what uses the Orbit connections password."
+  },
+  "settings.remote.api.help": "For Companion, Stream Deck and linked Orbit computers.",
+  "@settings.remote.browser.needsPassword": {
+    "description": "Shown with the QR code while the web remote has no password."
+  },
+  "settings.remote.browser.needsPassword": "Choose a password above. You can sign in after that.",
+  "@settings.remote.tcp.docs": {
+    "description": "Opens the page that lists the network commands."
+  },
+  "settings.remote.tcp.docs": "API documentation",
+  "@settings.remote.tcp.port": {
+    "description": "Label of the separate TCP/IP port of the ProPresenter API."
+  },
+  "settings.remote.tcp.port": "TCP port",
   "@settings.remote.browser.open": {
     "description": "Opens the web remote on this computer."
   },
@@ -1759,15 +1807,11 @@
   "@settings.remote.browser.setup": {
     "description": "Explains how to enable the web remote while the button is disabled."
   },
-  "settings.remote.browser.setup": "To control slides from your phone or computer, enable Network and ProPresenter Remote and set a Remote password. You can leave TCP/IP off.",
+  "settings.remote.browser.setup": "Control slides from a web page on your phone or another computer, without an app. Turn on Network and the web remote and choose a password.",
   "@settings.remote.browser.sharedHelp": {
     "description": "Explains how to use the displayed network address and sign in."
   },
-  "settings.remote.browser.sharedHelp": "Connect your phone to the same network as this computer. Scan the QR code or open the address above. Sign in as presenter-orbit with the ProPresenter Remote password.",
-  "@settings.remote.browser.login": {
-    "description": "Local browser sign-in instructions while the network address is unavailable."
-  },
-  "settings.remote.browser.login": "Sign in as presenter-orbit with the ProPresenter Remote password.",
+  "settings.remote.browser.sharedHelp": "Scan the QR code or open this web address on a device on the same network. Sign in with the username and password above.",
   "@settings.remote.browser.qrError": {
     "description": "Shown if the network address cannot be encoded as a QR code."
   },
@@ -1775,8 +1819,8 @@
   "@settings.remote.tcp.help": {
     "description": "Distinguishes the unauthenticated control socket from browser access."
   },
-  "settings.remote.tcp.help": "Leave TCP/IP off for browser control. Only enable it for software that sends commands directly to this separate port. Anyone on the network can then control Orbit without a password.",
-  "settings.remote.tcp.title": "TCP/IP",
+  "settings.remote.tcp.help": "For control systems and scripts made for ProPresenter, by web address or TCP/IP. There is no password: anyone on the network can control Orbit.",
+  "settings.remote.tcp.title": "ProPresenter API",
   "@settings.remote.tcp.title": {
     "description": "Direct TCP/IP control section title."
   },
@@ -10610,7 +10654,7 @@
   "@networkLink.membership.title": {
     "description": "Network Link computer discovery and group membership title."
   },
-  "networkLink.membership.help": "Find computers on your local network or enter an address manually. Enable password-protected Remote Control on both computers. Connecting creates a reciprocal group connection; enter an existing group name or create one.",
+  "networkLink.membership.help": "Find computers on your local network or enter an address manually. On both computers, enable Orbit connections under Remote control and set a password. Connecting creates a reciprocal group connection; enter an existing group name or create one.",
   "@networkLink.membership.help": {
     "description": "Network Link computer discovery and group membership help."
   },
@@ -10657,7 +10701,7 @@
   "@networkLink.group": {
     "description": "Network Link group identity shared by participating computers."
   },
-  "networkLink.groupHelp": "Computers in the same group can control one another. Use Connect computers to create reciprocal connections, or manage individual outgoing connections below. Every receiving computer needs password-protected Remote Control.",
+  "networkLink.groupHelp": "Computers in the same group can control one another. Use Connect computers to create reciprocal connections, or manage individual outgoing connections below. Every receiving computer needs Orbit connections enabled with a password.",
   "@networkLink.groupHelp": {
     "description": "Explains peer group, authentication, and two-way setup requirements."
   },
@@ -10701,7 +10745,7 @@
   "@networkLink.validation.portInvalid": {
     "description": "Validation error for an invalid Network Link peer port."
   },
-  "networkLink.validation.passwordRequired": "Enter the Remote Control password for every peer.",
+  "networkLink.validation.passwordRequired": "Enter the Orbit connections password for every peer.",
   "@networkLink.validation.passwordRequired": {
     "description": "Validation error for a peer without its Remote Control password."
   },
@@ -10758,7 +10802,7 @@
   "@networkLink.peerPort": {
     "description": "Remote Control HTTP port for a Network Link peer."
   },
-  "networkLink.peerPassword": "Remote Control password",
+  "networkLink.peerPassword": "Orbit connections password",
   "@networkLink.peerPassword": {
     "description": "Password used to authenticate to a Network Link peer."
   },

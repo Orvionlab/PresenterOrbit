@@ -25,6 +25,8 @@ mod controls;
 pub(super) mod http;
 #[path = "remote_modern_images.rs"]
 pub(super) mod images;
+#[path = "remote_modern_live.rs"]
+mod live;
 #[path = "remote_modern_media.rs"]
 mod media;
 #[path = "remote_modern_media_metadata.rs"]
@@ -367,6 +369,9 @@ impl Backend for SnapshotBackend<'_> {
     fn command(&self, command: &Value) -> Result<Value, String> {
         self.backend.command(command)
     }
+    fn playback(&self, music: bool) -> Result<Value, String> {
+        self.backend.playback(music)
+    }
     fn slide_image(
         &self,
         workspace: &str,
@@ -582,6 +587,9 @@ fn announcement(status: &Value, want_index: bool) -> Result<Value, String> {
 
 fn dispatch(backend: &dyn Backend, request: &Request) -> Result<Value, String> {
     let parts = request.parts.iter().map(String::as_str).collect::<Vec<_>>();
+    if let Some(result) = live::handle(backend, &request.method, &parts, request.body.as_ref()) {
+        return result;
+    }
     if let Some(result) = timeline::handle(backend, &request.method, &parts, request.body.as_ref())
     {
         return result;

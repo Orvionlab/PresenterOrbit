@@ -29,6 +29,9 @@ pub(super) fn handle(
         }
         ("GET", ["v1", "timer", selector]) => timer(backend, selector),
         ("PUT", ["v1", "timer", selector]) => update_timer(backend, selector, body),
+        ("GET", ["v1", kind @ ("video_inputs" | "masks")]) => named_entries(backend, if *kind == "masks" { "masks" } else { "videoInputs" }),
+        ("GET", ["v1", "video_inputs", selector, "trigger"]) => trigger_video_input(backend, selector),
+        ("GET", ["v1", "mask", selector]) => mask(backend, selector),
         ("GET", ["v1", "macros"]) => macros(backend),
         ("GET", ["v1", "macro_collections"]) => macro_collections(backend),
         ("GET", ["v1", "macro_collection", selector]) => macro_collection(backend, selector),
@@ -255,9 +258,9 @@ fn video_countdown(backend: &dyn Backend) -> Result<Value, String> {
     if !matches!(playback, "stop" | "loop") {
         return Err("Background playback mode is unsupported.".into());
     }
-    let state = background
-        .get("playbackState")
-        .and_then(Value::as_object)
+    let clock = backend.playback(false)?;
+    let state = clock
+        .as_object()
         .ok_or("Active background video clock is unavailable.")?;
     let background_selection = background
         .get("selectionId")
@@ -982,6 +985,39 @@ fn trigger_catalog_target(
     backend.command(
         &json!({"command":command,"workspacePath":data::workspace_path(&status)?,"id":entry["id"]}),
     )?;
+    Ok(Value::Null)
+}
+
+/// ProPresenter lists video inputs as bare identities and masks as objects with an id.
+fn named_entries(backend: &dyn Backend, field: &str) -> Result<Value, String> {
+    let status = backend.full()?;
+    modern_entries(&status, field)?
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            let (id, title) = catalog_identity(entry, "title")?;
+            let id = identity(id, title, index);
+            Ok(if field == "masks" {
+                json!({ "id": id })
+            } else {
+                id
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()
+        .map(Value::Array)
+}
+
+fn mask(backend: &dyn Backend, selector: &str) -> Result<Value, String> {
+    let status = backend.full()?;
+    let (index, mask) = resolve(modern_entries(&status, "masks")?, selector, "title")?;
+    let (id, title) = catalog_identity(mask, "title")?;
+    Ok(json!({"id": identity(id, title, index)}))
+}
+
+fn trigger_video_input(backend: &dyn Backend, selector: &str) -> Result<Value, String> {
+    let status = backend.full()?;
+    let (_, input) = resolve(modern_entries(&status, "videoInputs")?, selector, "title")?;
+    backend.command(&json!({"command":"videoInput","action":"show","workspacePath":data::workspace_path(&status)?,"id":input["id"]}))?;
     Ok(Value::Null)
 }
 

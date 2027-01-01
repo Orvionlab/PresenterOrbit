@@ -87,6 +87,13 @@ pub(in super::super) fn serve_thumbnail(
         }
         std::thread::sleep(Duration::from_millis(5));
     };
+    // Without a connected Remote the request is one for the ProPresenter API, which has its own switch.
+    if !stream
+        .peer_addr()
+        .is_ok_and(|peer| access.allows(peer.ip()))
+    {
+        return false;
+    }
     let accept = match read_headers(stream, deadline) {
         Ok(accept) => accept,
         Err(()) => {
@@ -99,19 +106,6 @@ pub(in super::super) fn serve_thumbnail(
             return true;
         }
     };
-    if !stream
-        .peer_addr()
-        .is_ok_and(|peer| access.allows(peer.ip()))
-    {
-        trace_image(&target, "403 Forbidden");
-        write_response(
-            stream,
-            "403 Forbidden",
-            "text/plain",
-            b"An active authenticated Remote connection is required.",
-        );
-        return true;
-    }
     match super::thumbnail::handle(backend, target.trim_start_matches('/'), accept.as_deref()) {
         Ok(image) => {
             trace_image(&target, "200 OK");

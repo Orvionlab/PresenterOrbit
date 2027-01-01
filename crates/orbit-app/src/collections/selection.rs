@@ -589,6 +589,45 @@ pub fn click_entry_row(
     true
 }
 
+/// Selects what a remote names: a playlist, one of its entries, or a presentation in a library.
+pub fn focus(content: &Content, ui: &mut Ui, target: &serde_json::Value) -> Result<(), String> {
+    let plain = Modifiers::default();
+    if let Some(id) = target["playlistId"].as_str() {
+        let playlist = content
+            .playlist(id)
+            .ok_or("The playlist is unavailable in the active workspace.")?;
+        let entry = match target["playlistEntryId"].as_str() {
+            Some(entry) => Some((
+                entry,
+                playlist
+                    .entries
+                    .iter()
+                    .position(|other| other.id == entry)
+                    .ok_or("The playlist entry is unavailable in the active workspace.")?,
+            )),
+            None => None,
+        };
+        select_playlist(content, ui, id, None, plain);
+        if let Some((entry, index)) = entry {
+            click_entry_row(content, ui, entry, index, plain);
+        }
+        return Ok(());
+    }
+    let (library, item) = target["libraryId"]
+        .as_str()
+        .and_then(|id| content.library(id))
+        .zip(target["presentationId"].as_str())
+        .ok_or("The library is unavailable in the active workspace.")?;
+    let index = content
+        .sorted_document_ids(library)
+        .iter()
+        .position(|id| id == item)
+        .ok_or("The presentation is unavailable in the active workspace.")?;
+    select_library(content, ui, &library.id, None, plain);
+    click_document_row(content, ui, item, false, index, plain);
+    Ok(())
+}
+
 /// Select the next visible presentation while retaining its original playlist occurrence index.
 pub fn navigate_document_item(content: &Content, ui: &mut Ui, direction: i32) -> Option<usize> {
     let in_playlist = content.playlist(&ui.selected_playlist_id);

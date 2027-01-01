@@ -21,6 +21,8 @@ const MAX_NETWORK_NAME_BYTES: usize = 63;
 const DEFAULT_OSC_PORT: u16 = 48_324;
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
 const REQUEST_READ_CHUNK_BYTES: usize = 4096;
+const MAX_BROWSER_USERNAME_BYTES: usize = 64;
+const API_USERNAME: &str = "presenter-orbit";
 const CORS_HEADERS: &str = "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Authorization, Content-Type\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\n";
 
 #[path = "remote_events.rs"]
@@ -49,6 +51,8 @@ struct HttpRequest {
     authorization: String,
     host: String,
     has_origin: bool,
+    /// A browser sent the request for a page of another site.
+    cross_site: bool,
     body: Vec<u8>,
 }
 
@@ -59,14 +63,40 @@ struct HttpRequestHead {
     authorization: String,
     host: String,
     has_origin: bool,
+    /// A browser sent the request for a page of another site.
+    cross_site: bool,
     content_length: usize,
+}
+
+/// The sign-in of the web remote.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BrowserSettings {
+    enabled: bool,
+    username: String,
+    password: String,
+}
+
+impl Default for BrowserSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            username: API_USERNAME.into(),
+            password: String::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct RemoteSettings {
     enabled: bool,
     port: u16,
-    password: String,
+    /// Access for Companion, Stream Deck and linked computers.
+    api_enabled: bool,
+    api_password: String,
+    /// The adapter and address the operator shares; the listener itself uses every adapter.
+    shared_adapter: String,
+    shared_address: String,
+    browser: BrowserSettings,
     mcp: remote_mcp::Settings,
     pro7: Pro7Settings,
     tcp_enabled: bool,
@@ -76,12 +106,37 @@ struct RemoteSettings {
     midi_enabled: bool,
 }
 
+impl RemoteSettings {
+    /// The `Authorization` value of Companion, Stream Deck and linked computers, while that access is on.
+    fn api_authorization(&self) -> Option<String> {
+        (self.enabled && self.api_enabled && !self.api_password.is_empty())
+            .then(|| basic_authorization(API_USERNAME, &self.api_password))
+    }
+
+    /// The `Authorization` value of the web remote, while it is on.
+    fn browser_authorization(&self) -> Option<String> {
+        (self.enabled && self.browser.enabled && !self.browser.password.is_empty())
+            .then(|| basic_authorization(&self.browser.username, &self.browser.password))
+    }
+}
+
+fn basic_authorization(username: &str, password: &str) -> String {
+    format!(
+        "Basic {}",
+        crate::workspace::base64(format!("{username}:{password}").as_bytes())
+    )
+}
+
 impl Default for RemoteSettings {
     fn default() -> Self {
         Self {
             enabled: false,
             port: DEFAULT_PORT,
-            password: String::new(),
+            api_enabled: false,
+            api_password: String::new(),
+            shared_adapter: String::new(),
+            shared_address: String::new(),
+            browser: BrowserSettings::default(),
             mcp: remote_mcp::Settings::default(),
             pro7: Pro7Settings::default(),
             tcp_enabled: false,
@@ -657,9 +712,9 @@ impl RemoteServer {
             .map_err(|_| "Remote server state is unavailable.")?;
         Ok((self.pro7.is_running()
             && shared.settings.enabled
-            && shared.settings.pro7.remote_enabled
-            && !shared.settings.password.is_empty())
-        .then(|| (shared.settings.port, shared.settings.password.clone())))
+            && shared.settings.api_enabled
+            && !shared.settings.api_password.is_empty())
+        .then(|| (shared.settings.port, shared.settings.api_password.clone())))
     }
 
     pub fn new() -> Self {
@@ -727,6 +782,12 @@ impl RemoteServer {
         if restart_network {
             self.pro7.stop();
             self.tcp.stop();
+            self.hub.stop_streams();
+        } else if previous.browser != next.browser
+            || previous.api_enabled != next.api_enabled
+            || previous.api_password != next.api_password
+        {
+            // An open page or module must not keep receiving status after its sign-in changed.
             self.hub.stop_streams();
         }
         if restart_network || !next.enabled {
@@ -869,11 +930,25 @@ fn normalize_settings(value: &Value) -> Result<RemoteSettings, String> {
             .and_then(Value::as_bool)
             .unwrap_or(false),
         port: port_setting(object, "port", DEFAULT_PORT),
-        password: object
-            .and_then(|value| value.get("password"))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
+        api_enabled: object
+            .and_then(|value| value.get("apiEnabled"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        api_password: string_setting(object, "apiPassword"),
+        shared_adapter: string_setting(object, "sharedAdapter"),
+        shared_address: string_setting(object, "sharedAddress"),
+        browser: BrowserSettings {
+            enabled: object
+                .and_then(|value| value.get("browserEnabled"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            username: object
+                .and_then(|value| value.get("browserUsername"))
+                .and_then(Value::as_str)
+                .unwrap_or(API_USERNAME)
+                .to_string(),
+            password: string_setting(object, "browserPassword"),
+        },
         mcp: remote_mcp::Settings::from_value(value)?,
         pro7: Pro7Settings {
             enabled: object
@@ -948,6 +1023,24 @@ pub fn validate_settings_value(value: &Value) -> Result<(), String> {
             );
         }
     }
+    if let Some(name) = object.get("browserUsername") {
+        let name = name
+            .as_str()
+            .ok_or("The web remote username must be text.")?;
+        // HTTP Basic ends the username at the first colon.
+        if name.trim().is_empty()
+            || name.len() > MAX_BROWSER_USERNAME_BYTES
+            || name.contains(':')
+            || name.chars().any(char::is_control)
+        {
+            return Err("A web remote username of 1–64 bytes without colons or control characters is required.".into());
+        }
+    }
+    for field in ["apiPassword", "sharedAdapter", "sharedAddress"] {
+        if object.get(field).is_some_and(|value| !value.is_string()) {
+            return Err(format!("{field} must be text."));
+        }
+    }
     for field in ["port", "tcpPort", "oscPort"] {
         if object.contains_key(field) && port_setting(Some(object), field, 0) == 0 {
             return Err(format!("{field} must be a port between 1024 and 65535."));
@@ -965,7 +1058,14 @@ pub fn normalize_settings_value(value: &Value) -> Result<Value, String> {
     Ok(json!({
         "enabled": settings.enabled,
         "port": settings.port,
-        "password": settings.password,
+        "password": settings.pro7.remote_password,
+        "apiEnabled": settings.api_enabled,
+        "apiPassword": settings.api_password,
+        "sharedAdapter": settings.shared_adapter,
+        "sharedAddress": settings.shared_address,
+        "browserEnabled": settings.browser.enabled,
+        "browserUsername": settings.browser.username,
+        "browserPassword": settings.browser.password,
         "mcpEnabled": settings.mcp.enabled,
         "mcpPermissions": settings.mcp.permissions,
         "networkName": settings.pro7.network_name,
@@ -1022,6 +1122,7 @@ fn read_http_request<R: Read>(reader: &mut R) -> Result<HttpRequest, RequestRead
         authorization: head.authorization,
         host: head.host,
         has_origin: head.has_origin,
+        cross_site: head.cross_site,
         body: buffer[header_end..total_length].to_vec(),
     })
 }
@@ -1055,7 +1156,8 @@ fn parse_request_head(head: &[u8]) -> Result<HttpRequestHead, RequestReadError> 
 
     let mut authorization = String::new();
     let mut host = String::new();
-    let mut has_origin = false;
+    let mut origin = None;
+    let mut cross_site = false;
     let mut content_length = None;
     for line in lines {
         let (name, value) = line.split_once(':').ok_or(RequestReadError::Malformed)?;
@@ -1068,7 +1170,9 @@ fn parse_request_head(head: &[u8]) -> Result<HttpRequestHead, RequestReadError> 
         } else if name.eq_ignore_ascii_case("host") {
             host = value.to_string();
         } else if name.eq_ignore_ascii_case("origin") {
-            has_origin = true;
+            origin = Some(value.to_string());
+        } else if name.eq_ignore_ascii_case("sec-fetch-site") {
+            cross_site = value == "cross-site";
         } else if name.eq_ignore_ascii_case("content-length") {
             if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
                 return Err(RequestReadError::Malformed);
@@ -1086,12 +1190,16 @@ fn parse_request_head(head: &[u8]) -> Result<HttpRequestHead, RequestReadError> 
         }
     }
 
+    cross_site |= origin
+        .as_ref()
+        .is_some_and(|origin| *origin != format!("http://{host}"));
     Ok(HttpRequestHead {
         method,
         path,
         authorization,
         host,
-        has_origin,
+        has_origin: origin.is_some(),
+        cross_site,
         content_length: content_length.unwrap_or(0),
     })
 }
@@ -1099,29 +1207,30 @@ fn parse_request_head(head: &[u8]) -> Result<HttpRequestHead, RequestReadError> 
 fn handle_access_and_browser(
     stream: &mut TcpStream,
     request: &HttpRequest,
-    shared: &Arc<Mutex<SharedState>>,
+    api: Option<&str>,
+    browser: Option<&str>,
 ) -> bool {
-    let expected = {
-        let password = shared
-            .lock()
-            .ok()
-            .map(|state| state.settings.password.clone())
-            .unwrap_or_default();
-        format!(
-            "Basic {}",
-            crate::workspace::base64(format!("presenter-orbit:{password}").as_bytes())
-        )
-    };
     if request.method == "OPTIONS" {
         write_response(stream, 204, "", "");
         return true;
     }
-    if !authorized(&request.authorization, &expected) {
+    let accepts = |expected: Option<&str>| {
+        expected
+            .is_some_and(|expected| remote_pro7::password_matches(&request.authorization, expected))
+    };
+    let allowed = if request.path == "/" {
+        accepts(browser)
+    } else if request.path.starts_with("/api/v1/link/") {
+        accepts(api)
+    } else {
+        accepts(api) || accepts(browser)
+    };
+    if !allowed {
         write_response(
             stream,
             401,
             "{\"error\":\"Unauthorized\"}",
-            "WWW-Authenticate: Basic realm=\"Presenter Orbit Remote\"\r\n",
+            "WWW-Authenticate: Basic realm=\"Presenter Orbit Remote\", charset=\"UTF-8\"\r\n",
         );
         return true;
     }
@@ -1191,6 +1300,88 @@ fn command_result(app: &Host, shared: &Mutex<SharedState>, id: &str) -> Option<V
     ))
 }
 
+/// The ProPresenter routes as web addresses, and the page that documents them. They share the switch of the
+/// TCP/IP socket because neither has a password, so a page of another site may not use or read them.
+fn serve_propresenter_http(
+    stream: &mut TcpStream,
+    app: &Host,
+    shared: &Arc<Mutex<SharedState>>,
+    hub: &Arc<EventHub>,
+    request: &HttpRequest,
+) {
+    const JSON: &str = "Content-Type: application/json; charset=utf-8\r\n";
+    let (enabled, tcp_port) = shared.lock().map_or((false, 0), |state| {
+        (
+            state.settings.enabled && state.settings.tcp_enabled,
+            state.settings.tcp_port,
+        )
+    });
+    if request.method == "GET" && request.path == "/v1/doc/index.html" {
+        let state = json!({ "enabled": enabled, "tcpPort": tcp_port });
+        let page = include_str!("remote-api.html").replace("/*API_STATE*/null", &state.to_string());
+        return write_same_site_response(
+            stream,
+            200,
+            &page,
+            "Content-Type: text/html; charset=utf-8\r\n",
+        );
+    }
+    if request.method == "GET" && request.path == "/v1/doc/openapi.json" {
+        let mut spec: Value = match serde_json::from_str(include_str!("remote-openapi.json")) {
+            Ok(spec) => spec,
+            Err(error) => {
+                let body = json!({ "error": error.to_string() });
+                return write_same_site_response(stream, 500, &body.to_string(), JSON);
+            }
+        };
+        if !request.host.is_empty() {
+            spec["servers"] = json!([{ "url": format!("http://{}", request.host) }]);
+        }
+        return write_same_site_response(stream, 200, &spec.to_string(), JSON);
+    }
+    let (status, body) = if !enabled {
+        (403, json!({ "error": "The ProPresenter API is off." }))
+    } else if request.cross_site {
+        (
+            403,
+            json!({ "error": "Another website cannot use the ProPresenter API." }),
+        )
+    } else {
+        let backend = remote_pro7::AppBackend {
+            app: app.clone(),
+            shared: Arc::clone(shared),
+            hub: Arc::clone(hub),
+            mcp_session: None,
+        };
+        if let Some(image) = remote_pro7::tcp::image(&backend, &request.method, &request.path) {
+            return match image {
+                Ok((content_type, bytes)) => {
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\nContent-Type: {content_type}\r\n\r\n",
+                        bytes.len()
+                    );
+                    let _ = stream
+                        .write_all(head.as_bytes())
+                        .and_then(|()| stream.write_all(&bytes));
+                }
+                Err(error) => {
+                    let body = json!({ "error": error });
+                    write_same_site_response(stream, 400, &body.to_string(), JSON);
+                }
+            };
+        }
+        match remote_pro7::tcp::http(&backend, &request.method, &request.path, &request.body) {
+            Ok(Value::Null) => return write_same_site_response(stream, 204, "", ""),
+            Ok(data) => (200, data),
+            Err(error) => (
+                if error.starts_with("404") { 404 } else { 400 },
+                json!({ "error": error }),
+            ),
+        }
+    };
+    write_same_site_response(stream, status, &body.to_string(), JSON);
+}
+
 fn handle_connection(
     mut stream: TcpStream,
     app: &Host,
@@ -1227,12 +1418,17 @@ fn handle_connection(
         write_json_response(&mut stream, code, &result);
         return;
     }
-    let enabled = shared.lock().is_ok_and(|state| {
-        state.settings.enabled
-            && state.settings.pro7.remote_enabled
-            && !state.settings.password.is_empty()
+    if request.path == "/version" || request.path.starts_with("/v1/") {
+        serve_propresenter_http(&mut stream, app, shared, hub, &request);
+        return;
+    }
+    let (api, browser) = shared.lock().map_or((None, None), |state| {
+        (
+            state.settings.api_authorization(),
+            state.settings.browser_authorization(),
+        )
     });
-    if !enabled {
+    if browser.is_none() && (api.is_none() || request.path == "/") {
         write_json_response(
             &mut stream,
             403,
@@ -1243,7 +1439,7 @@ fn handle_connection(
     let method = request.method.as_str();
     let path = request.path.as_str();
     let body = String::from_utf8_lossy(&request.body);
-    if handle_access_and_browser(&mut stream, &request, shared) {
+    if handle_access_and_browser(&mut stream, &request, api.as_deref(), browser.as_deref()) {
         return;
     }
     if method == "POST" && path == "/api/v1/link/join" {
@@ -1420,10 +1616,6 @@ fn execute_command(
     }
 }
 
-fn authorized(authorization: &str, expected: &str) -> bool {
-    authorization == expected
-}
-
 fn validate_command(payload: &Value, local_mcp: bool) -> Result<(), &'static str> {
     let command = payload
         .get("command")
@@ -1450,9 +1642,34 @@ fn validate_command(payload: &Value, local_mcp: bool) -> Result<(), &'static str
                 | "videoInput"
                 | "timerDefinition"
                 | "messageDefinition"
+                | "announcement"
+                | "focus"
+                | "screens"
         )
     {
         return Err("Unsupported remote command.");
+    }
+    if matches!(command, "announcement" | "focus" | "screens") {
+        let text = |field: &str| {
+            payload[field]
+                .as_str()
+                .is_some_and(|value| !value.is_empty())
+        };
+        let valid = text("workspacePath")
+            && match command {
+                "announcement" => match payload["action"].as_str() {
+                    Some("show") => text("slideId") && payload["occurrence"].is_u64(),
+                    action => matches!(action, Some("next" | "previous" | "play" | "pause")),
+                },
+                "focus" => text("playlistId") || (text("libraryId") && text("presentationId")),
+                _ => {
+                    matches!(payload["screenType"].as_str(), Some("audience" | "stage"))
+                        && payload["enabled"].is_boolean()
+                }
+            };
+        if !valid {
+            return Err("The command needs a workspacePath and a valid target.");
+        }
     }
     if crate::remote_definitions::is_definition_command(command) {
         crate::remote_definitions::validate_payload(payload)?;
@@ -1720,6 +1937,16 @@ fn write_json_response(stream: &mut TcpStream, status: u16, value: &Value) {
 }
 
 fn write_response(stream: &mut TcpStream, status: u16, body: &str, extra_headers: &str) {
+    write_same_site_response(
+        stream,
+        status,
+        body,
+        &format!("{CORS_HEADERS}{extra_headers}"),
+    );
+}
+
+/// A response that only pages of Orbit itself can read.
+fn write_same_site_response(stream: &mut TcpStream, status: u16, body: &str, headers: &str) {
     let status_text = match status {
         200 => "OK",
         201 => "Created",
@@ -1735,7 +1962,7 @@ fn write_response(stream: &mut TcpStream, status: u16, body: &str, extra_headers
         _ => "Not Found",
     };
     let response = format!(
-        "HTTP/1.1 {status} {status_text}\r\nContent-Length: {}\r\nConnection: close\r\n{CORS_HEADERS}{extra_headers}\r\n{body}",
+        "HTTP/1.1 {status} {status_text}\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}",
         body.len()
     );
     let _ = stream.write_all(response.as_bytes());
