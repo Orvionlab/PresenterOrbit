@@ -1,13 +1,40 @@
 use gpui::{
-    div, prelude::*, CursorStyle, Decorations, Div, MouseButton, ResizeEdge, Window,
-    WindowControlArea,
+    div, point, prelude::*, px, CursorStyle, Decorations, Div, MouseButton, Pixels, ResizeEdge,
+    SharedString, TitlebarOptions, Window, WindowControlArea, WindowOptions,
 };
+pub(crate) use orbit_ui::metrics::TRAFFIC_LIGHTS_WIDTH;
 use orbit_ui::{icon, theme::Theme};
 
-// Reserve the native AppKit button cluster at the left of the menu.
-pub(crate) const TRAFFIC_LIGHTS_WIDTH: f32 = 72.;
-/// AppKit positions the native buttons by their top-left corner.
-pub(crate) const TRAFFIC_LIGHT_SIZE: f32 = 14.;
+pub(crate) fn options(height: Pixels, title: Option<SharedString>) -> WindowOptions {
+    WindowOptions {
+        titlebar: Some(TitlebarOptions {
+            title,
+            appears_transparent: cfg!(any(target_os = "windows", target_os = "macos")),
+            // AppKit positions the native 14-point buttons by their top-left corner.
+            traffic_light_position: cfg!(target_os = "macos")
+                .then(|| point(px(10.), (height - px(14.)) / 2.)),
+        }),
+        app_owns_titlebar_drag: cfg!(target_os = "macos"),
+        window_decorations: Some(gpui::WindowDecorations::Client),
+        ..Default::default()
+    }
+}
+
+pub(crate) fn bar(window: &Window, theme: &Theme) -> Div {
+    div()
+        .when(integrated(window) && cfg!(target_os = "macos"), |bar| {
+            bar.pl(px(TRAFFIC_LIGHTS_WIDTH))
+        })
+        .flex()
+        .flex_none()
+        .items_stretch()
+        .h(px(crate::layout::MENU_BAR_HEIGHT))
+        .min_w_0()
+        .overflow_hidden()
+        .bg(theme.colors.surface_bg)
+        .border_b_1()
+        .border_color(theme.colors.border_strong)
+}
 
 pub(crate) fn integrated(window: &Window) -> bool {
     !window.is_fullscreen()

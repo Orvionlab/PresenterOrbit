@@ -16,6 +16,7 @@ const MEDIA_SEARCH_PATHS: &str = "media/searchPaths";
 
 // Each label is shared with the panel that owns the setting.
 const SETTINGS: &[(&str, &[&str])] = &[
+    ("integrations", &["soundboard.freesound", "freesound.login"]),
     (
         "general",
         &[

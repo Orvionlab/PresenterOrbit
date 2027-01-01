@@ -130,6 +130,7 @@ pub fn control_playback(host: &Host, command: Value) -> Result<Value, String> {
 #[derive(Clone)]
 pub struct Runtime {
     pub host: Host,
+    pub freesound: Entity<crate::settings::integrations::Account>,
     pub lanes: Lanes,
     mutation_writes: MutationWrites,
     selection: Rc<RefCell<super::selection::Store>>,
@@ -316,6 +317,7 @@ impl Runtime {
         let theme_previews = cx.new(|cx| crate::theme_picker::ThemePreviews::new(&content, cx));
         let runtime = Self {
             host,
+            freesound: cx.new(|_| Default::default()),
             lanes,
             mutation_writes: Default::default(),
             selection: Default::default(),

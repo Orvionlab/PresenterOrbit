@@ -48,6 +48,12 @@ Presenter Orbit is an independent project. ProPresenter is a product of Renewed 
 
 NDI output and inputs need the separately installed [NDI®](https://ndi.video/) Runtime. NDI® is a registered trademark of Vizrt NDI AB.
 
+### Freesound sign-in
+
+Register Presenter Orbit as a [public Freesound OAuth client](https://freesound.org/apiv2/apply) with the exact redirect URL `http://127.0.0.1:39741/freesound/callback`. Set the build environment variable `FREESOUND_CLIENT_ID` to the public Client ID before running Cargo or packaging the app. Never include a client secret or API key. See the [Freesound API terms](https://freesound.org/docs/api/terms_of_use.html).
+
+The release workflow reads the GitHub Actions variable `FREESOUND_CLIENT_ID` for all platforms. Open Settings → Integrations and sign in through the browser. The app uses PKCE and saves the refresh token in the operating system's credential store for this app data directory. After a restart, opening Integrations or selecting Freesound renews the session and retrieves the username. Signing out removes the saved token. To revoke access, use your Freesound account settings. Builds without a Client ID can still use Lots of Sounds.
+
 ## License
 
 Presenter Orbit's source and original sample content are licensed under the GNU General Public License v3.0 only. See [LICENSE](LICENSE) for the full text. An [additional permission](LICENSE-EXCEPTION.md) allows combining Presenter Orbit with the NDI® libraries.

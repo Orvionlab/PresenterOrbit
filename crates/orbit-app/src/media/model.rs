@@ -120,12 +120,14 @@ pub fn resolve_audio_library(libraries: &[Value], selected: &str) -> String {
 
 /// Media can only be added to a playlist: with none, import, drop and paste are unavailable.
 pub fn has_playlist(libraries: &[Value], audio: bool) -> bool {
-    libraries.iter().any(|library| {
-        text(library, "id") != "workspace"
-            && library["type"] == "playlist"
-            && (library["mediaType"].is_null()
-                || library["mediaType"] == if audio { "audio" } else { "graphics" })
-    })
+    libraries.iter().any(|library| is_playlist(library, audio))
+}
+
+pub(super) fn is_playlist(library: &Value, audio: bool) -> bool {
+    text(library, "id") != "workspace"
+        && library["type"] == "playlist"
+        && (library["mediaType"].is_null()
+            || library["mediaType"] == if audio { "audio" } else { "graphics" })
 }
 
 /// The selected graphics playlist, otherwise the first available playlist.

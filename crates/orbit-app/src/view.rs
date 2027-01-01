@@ -2392,6 +2392,16 @@ impl AppView {
                 command(t.t("testPatterns.title"), "open-patterns", None),
             ],
             MenuId::Window => vec![
+                MenuItem::new(t.t("soundboard.title"))
+                    .on_click({
+                        let media = self.media.clone();
+                        move |_, _, cx| {
+                            let media = media.clone();
+                            cx.defer(move |cx| crate::media::MediaBin::open_soundboard(media, cx));
+                        }
+                    })
+                    .into(),
+                MenuEntry::Separator,
                 command(t.t("window.restore"), "window-restore", None),
                 command(t.t("window.minimize"), "window-minimize", None),
                 command(t.t("window.maximize"), "window-maximize", None),
@@ -2475,21 +2485,9 @@ impl AppView {
         let theme = *cx.theme();
         let titlebar = titlebar::integrated(window);
         let open = self.menu.as_ref().map(|menu| menu.id);
-        div()
+        titlebar::bar(window, &theme)
             .id("app-menu-bar")
-            .when(titlebar && cfg!(target_os = "macos"), |bar| {
-                bar.pl(px(titlebar::TRAFFIC_LIGHTS_WIDTH))
-            })
             .debug_selector(|| "region-menu-bar".to_string())
-            .flex()
-            .flex_none()
-            .items_stretch()
-            .h(px(MENU_BAR_HEIGHT))
-            .min_w_0()
-            .overflow_hidden()
-            .bg(theme.colors.surface_bg)
-            .border_b_1()
-            .border_color(theme.colors.border_strong)
             .child(
                 div()
                     .flex()

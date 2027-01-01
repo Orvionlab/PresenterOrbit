@@ -689,6 +689,44 @@ impl MediaBin {
         .label_width(theme.metrics.space_lg * 6.)
     }
 
+    fn freesound_credit(source: &Value, t: Translator, cx: &Context<Self>) -> gpui::AnyElement {
+        let credit = match orbit_host::soundboard::FreesoundCredit::from_media(source) {
+            Ok(credit) => credit,
+            Err(error) => {
+                return div()
+                    .id("media-inspector-credit-error")
+                    .role(gpui::Role::Alert)
+                    .child(error)
+                    .into_any_element()
+            }
+        };
+        let theme = *cx.theme();
+        let title = format!("{} · {}", credit.name, credit.username);
+        let license = format!("{} #{} · CC0 1.0", t.t("soundboard.freesound"), credit.id);
+        let attribution = format!("{title}\n{license}\n{}\n{}", credit.url, credit.license);
+        div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(theme.metrics.space_xs)
+            .child(title)
+            .child(license)
+            .child(
+                div()
+                    .text_size(theme.metrics.font_sm)
+                    .text_color(theme.colors.text_muted)
+                    .child(credit.url.replace('/', "/\u{200b}")),
+            )
+            .child(
+                ActionButton::new("copy-freesound-credit", t.t("media.inspector.copyCredit"))
+                    .compact()
+                    .on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(attribution.clone()));
+                    }),
+            )
+            .into_any_element()
+    }
+
     fn inspector_info(
         &mut self,
         item: &Value,
@@ -768,6 +806,12 @@ impl MediaBin {
                     })
                     .into_any_element(),
             ));
+        if let Some(source) = item.get("freesound") {
+            body = body.child(row(
+                t.t("media.inspector.credit"),
+                Self::freesound_credit(source, t, cx),
+            ));
+        }
         if matches!(item["type"].as_str(), Some("image" | "video")) {
             let image = details.and_then(|details| details.image.clone());
             // The picture keeps its own shape inside a 16:9 frame.

@@ -195,19 +195,10 @@ pub fn open_main_window_sized(
             size(px(width), px(height)),
             cx,
         ))),
-        titlebar: Some(TitlebarOptions {
-            title: Some("Presenter Orbit".into()),
-            appears_transparent: cfg!(any(target_os = "windows", target_os = "macos")),
-            // AppKit positions the native 14-point buttons by their top-left corner.
-            traffic_light_position: cfg!(target_os = "macos")
-                .then(|| point(px(10.), px((layout::MENU_BAR_HEIGHT - 14.) / 2.))),
-        }),
-        app_owns_titlebar_drag: cfg!(target_os = "macos"),
-        window_decorations: Some(gpui::WindowDecorations::Client),
         show: false,
         focus: false,
         window_min_size: Some(size(px(MAIN_MINIMUM_SIZE.0), px(MAIN_MINIMUM_SIZE.1))),
-        ..Default::default()
+        ..view::titlebar::options(px(layout::MENU_BAR_HEIGHT), Some("Presenter Orbit".into()))
     };
     let built: Rc<RefCell<Option<Entity<AppView>>>> = Rc::default();
     let capture = built.clone();

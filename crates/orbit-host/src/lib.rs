@@ -114,6 +114,7 @@ pub mod lyrics;
 mod macro_collections;
 mod macro_image;
 mod media_cleanup;
+pub mod soundboard;
 pub use media_cleanup::media_trash_candidates;
 mod media_metadata;
 pub use media_metadata::is_cloud_only;

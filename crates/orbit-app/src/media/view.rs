@@ -5,6 +5,8 @@ mod assets;
 pub(crate) use assets::transparency_background;
 #[path = "audio_bin.rs"]
 mod audio_bin;
+#[path = "soundboard.rs"]
+mod soundboard;
 pub use audio_bin::AudioBin;
 #[path = "crop.rs"]
 mod crop;
@@ -46,7 +48,7 @@ mod video_inputs_inspector;
 use super::model::{self, text, Playlist};
 use crate::collections::model::DropMode;
 use crate::state::runtime::Runtime;
-use crate::state::view_state::{MediaView, MotionDraft, NamedScroll};
+use crate::state::view_state::{MediaView, MotionDraft, NamedScroll, SoundboardView};
 use gpui::{
     div, prelude::*, uniform_list, Context, Entity, ExternalPaths, Focusable, Render, SharedString,
     Subscription, Window,
@@ -114,6 +116,9 @@ pub struct MediaBin {
     slide_media: Option<macro_inspector::SlideMedia>,
     inspector_open: bool,
     inspector_window: inspector_window::InspectorWindowState,
+    soundboard: Option<gpui::AnyWindowHandle>,
+    soundboard_view: Option<SoundboardView>,
+    soundboard_scroll: gpui::ScrollHandle,
     /// The open title menu, with the focus to give back when it closes.
     inspector_picker: Option<(gpui::Bounds<gpui::Pixels>, Option<gpui::FocusHandle>)>,
     inspector_video_input: bool,
@@ -233,6 +238,7 @@ impl MediaBin {
             ("media", self.grid_scroll.0.borrow().base_handle.clone()),
             ("audio-libraries", self.audio_library_scroll.clone()),
             ("audio", self.audio_scroll.0.borrow().base_handle.clone()),
+            ("sound-results", self.soundboard_scroll.clone()),
         ]
     }
 
@@ -240,6 +246,7 @@ impl MediaBin {
         MediaView {
             library: self.library.clone(),
             audio_library: self.audio_library.clone(),
+            soundboard: self.soundboard_view.clone(),
             grid: self.grid,
             size: self.grid_size.read(cx).value().end(),
             sidebar_collapsed: self.sidebar_collapsed,
@@ -251,6 +258,7 @@ impl MediaBin {
     pub fn restore_view(&mut self, saved: MediaView, window: &mut Window, cx: &mut Context<Self>) {
         self.library = saved.library;
         self.audio_library = saved.audio_library;
+        self.soundboard_view = saved.soundboard;
         self.grid = saved.grid;
         self.grid_columns = columns_for(saved.size);
         self.grid_size
@@ -431,6 +439,9 @@ impl MediaBin {
             slide_media: None,
             inspector_open: false,
             inspector_window: Default::default(),
+            soundboard: None,
+            soundboard_view: None,
+            soundboard_scroll: gpui::ScrollHandle::new(),
             inspector_picker: None,
             inspector_video_input: false,
             inspector_choice: Default::default(),
@@ -602,6 +613,8 @@ impl MediaBin {
             }
             self.preparation.hovered.clear();
             self.workspace = path;
+            self.soundboard_view = None;
+            self.soundboard_scroll = gpui::ScrollHandle::new();
             self.loop_dialog = None;
             self.delete_dialog = None;
             self.pending_trash = None;

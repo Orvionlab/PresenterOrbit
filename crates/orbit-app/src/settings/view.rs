@@ -81,6 +81,7 @@ pub struct SettingsView {
 impl SettingsView {
     pub fn new(runtime: Runtime, cx: &mut Context<Self>) -> Self {
         let mut subscriptions = vec![
+            cx.observe(&runtime.freesound, |_, _, cx| cx.notify()),
             cx.observe(&runtime.output, |_, _, cx| cx.notify()),
             cx.observe(&runtime.content, |view, content, cx| {
                 let content = content.read(cx);
@@ -196,6 +197,12 @@ impl SettingsView {
             self.hide_input_previews(cx);
             self.mask_capture_key(cx);
             self.panel = panel;
+            if panel == "integrations" {
+                let host = self.runtime.host.clone();
+                self.runtime
+                    .freesound
+                    .update(cx, |account, cx| account.restore(host, cx));
+            }
             if panel == "backup" {
                 self.load_backup(cx);
             }
@@ -421,6 +428,7 @@ impl SettingsView {
                     .into_any_element()
             }
             "mcp" => self.mcp_panel(window, cx),
+            "integrations" => self.integrations_panel(cx),
             "groups" => {
                 let weak = cx.weak_entity();
                 let metrics = cx.theme().metrics;

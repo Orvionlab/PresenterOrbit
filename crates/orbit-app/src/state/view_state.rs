@@ -33,11 +33,19 @@ pub struct SlidesView {
 pub struct MediaView {
     pub library: String,
     pub audio_library: String,
+    pub soundboard: Option<SoundboardView>,
     pub grid: bool,
     pub size: f32,
     pub sidebar_collapsed: bool,
     pub audio_collapsed: bool,
     pub motion: Option<MotionDraft>,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct SoundboardView {
+    pub catalog: orbit_host::soundboard::Catalog,
+    pub destination: Option<String>,
+    pub query: Option<String>,
 }
 
 /// The motion background that was last open in the editor, saved or not.

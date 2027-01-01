@@ -1,5 +1,8 @@
 use gpui::{px, Pixels};
 
+/// AppKit's native window buttons and their clearance use points independent of UI density.
+pub const TRAFFIC_LIGHTS_WIDTH: f32 = 80.;
+
 /// Spacing and control sizes scale with density. Font sizes scale with text scale. The two never mix.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum UiDensity {

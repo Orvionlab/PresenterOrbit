@@ -27,6 +27,7 @@ pub(crate) use groups::{create_group, DEFAULT_COLOR as DEFAULT_GROUP_COLOR};
 mod input_tab;
 pub(crate) use input_tab::{audio_source_entries, audio_source_label, AudioSource};
 mod inputs;
+pub(crate) mod integrations;
 mod mcp;
 mod media_settings;
 mod membership;
@@ -66,7 +67,7 @@ pub struct SharedRuntime(pub Runtime);
 impl Global for SharedRuntime {}
 
 /// `settingsPanels` of `SettingsDialog.tsx`, in its order: the ids a window request may name.
-pub const PANELS: [(&str, &str, &str); 18] = [
+pub const PANELS: [(&str, &str, &str); 19] = [
     ("general", "settings", "settings.nav.general"),
     ("appearance", "settings", "settings.nav.appearance"),
     ("import", "folder", "settings.nav.import"),
@@ -87,6 +88,11 @@ pub const PANELS: [(&str, &str, &str); 18] = [
     ("timecode", "timeline", "automation.timecode.title"),
     ("media", "video", "settings.nav.media"),
     ("remote", "settings", "settings.nav.remote"),
+    (
+        "integrations",
+        "arrows-exchange",
+        "settings.nav.integrations",
+    ),
     ("mcp", "settings", "settings.remote.mcp.title"),
     ("updates", "settings", "settings.nav.updates"),
 ];

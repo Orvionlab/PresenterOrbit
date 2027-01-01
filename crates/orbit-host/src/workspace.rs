@@ -11110,6 +11110,9 @@ fn validate_audio_marker_dependencies(
 }
 
 pub(crate) fn validate_media_runtime_settings(media: &Value) -> Result<(), String> {
+    if let Some(source) = media.get("freesound") {
+        crate::soundboard::FreesoundCredit::from_media(source)?;
+    }
     if media
         .get("mediaHardwareDecoding")
         .is_some_and(|mode| !matches!(mode.as_str(), Some("automatic" | "disabled")))

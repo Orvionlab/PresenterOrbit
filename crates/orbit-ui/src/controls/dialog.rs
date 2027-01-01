@@ -195,6 +195,10 @@ impl RenderOnce for Dialog {
                     theme.metrics.space_md
                 })
                 .px(theme.metrics.panel_padding)
+                .when(
+                    standalone && cfg!(target_os = "macos") && !window.is_fullscreen(),
+                    |header| header.pl(px(crate::metrics::TRAFFIC_LIGHTS_WIDTH)),
+                )
                 .border_b_1()
                 .border_color(theme.colors.border)
                 .bg(theme.colors.panel_bg_strong)

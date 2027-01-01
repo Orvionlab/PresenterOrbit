@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::view::titlebar;
-use gpui::{px, size, AnyWindowHandle, Bounds, WindowBounds, WindowOptions};
+use gpui::{size, AnyWindowHandle, Bounds, WindowBounds, WindowOptions};
 use orbit_ui::controls::{ContextMenu, MenuItem};
 use std::{cell::Cell, rc::Rc};
 
@@ -219,15 +219,7 @@ fn inspector_window_options(
             display_id, bounds, cx,
         ))),
         window_min_size: Some(size(inspector::settings_width(&metrics), header * 12.)),
-        titlebar: Some(gpui::TitlebarOptions {
-            title: None,
-            appears_transparent: cfg!(any(target_os = "windows", target_os = "macos")),
-            traffic_light_position: cfg!(target_os = "macos")
-                .then(|| gpui::point(px(10.), (header - px(titlebar::TRAFFIC_LIGHT_SIZE)) / 2.)),
-        }),
-        app_owns_titlebar_drag: cfg!(target_os = "macos"),
-        window_decorations: Some(gpui::WindowDecorations::Client),
-        ..Default::default()
+        ..titlebar::options(header, None)
     }
 }
 
