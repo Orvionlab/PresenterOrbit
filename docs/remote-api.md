@@ -376,7 +376,7 @@ A workspace change before acknowledgement produces `error`. If the renderer has 
 
 Open `/` on the configured remote port for the authenticated browser operator panel. The web remote has its own switch, username (default `presenter-orbit`) and password. Only that sign-in opens `/`; it also authorizes the status, event and command requests the page makes, but not the `/api/v1/link/` requests of linked computers. Companion, Stream Deck and linked computers use the Orbit connections password. The page has four views, which also fit a phone:
 
-- **Show:** the libraries and playlists with the items of the selected one below them, the slides of a presentation as images in their own proportions or as text, and on a wide window the live output. Searching looks through all libraries, or all playlists when a playlist is selected. On a phone the list and the slides are separate pages with fixed Previous and Next buttons.
+- **Show:** the libraries and playlists with the items of the selected one below them, the slides of a presentation as images in their own proportions or as text, and on a wide window the live output. Searching looks through all libraries, or all playlists when a playlist is selected. Previous item and Next item open the neighbouring presentation on the page and leave the output alone. On a phone the list and the slides are separate pages with fixed Previous and Next buttons.
 - **Live:** the live output of a chosen screen, the current and next slide, notes, running timers and clear buttons.
 - **Media:** playback of the live video and audio, and the media bins.
 - **Controls:** timers, clear groups, messages, props, looks, macros, stage message, stage layouts, announcements, tickers, recording, and editing timers and messages.
