@@ -173,7 +173,13 @@ fn announce(runtime: &Runtime, document: &Document, index: usize, cx: &mut App) 
     ) {
         Ok(mut started) => {
             started["playlistId"] = json!(document.playlist);
+            if player::linked(cx) {
+                // The computer that started the announcement sends every next slide.
+                started["player"]["intervalSeconds"] = Value::Null;
+                started["player"]["loop"] = json!(false);
+            }
             runtime.output.update(cx, |output, cx| {
+                output.announcement_origin = player::origin(document);
                 if let Some((id, _)) = output.snapshot.as_ref().and_then(|snapshot| {
                     let screens = crate::output::view::screens(snapshot);
                     crate::output::view::selected_screen(&screens, output.preview.primary())
@@ -186,47 +192,10 @@ fn announce(runtime: &Runtime, document: &Document, index: usize, cx: &mut App) 
                 cx.notify();
             });
             player::tick(runtime, cx);
-            link_announcement(runtime, document, cue, cx);
+            player::share(runtime, true, cx);
         }
         Err(failure) => error(runtime, cx, failure),
     }
-}
-
-/// Repeats an announcement the operator takes on the linked computers; a remote command is not sent again.
-fn link_announcement(runtime: &Runtime, document: &Document, cue: &Value, cx: &mut App) {
-    if cx
-        .try_global::<crate::automation::remote::Suppressed>()
-        .is_some_and(|suppressed| suppressed.0)
-    {
-        return;
-    }
-    let taken = json!({
-        "liveItemId": document.item.id,
-        "liveItem": {"selectedArrangementId": document.arrangement},
-        "livePlaylistId": document.playlist,
-        "livePlaylistEntryId": document.entry,
-        "liveSlideId": cue["id"],
-        "liveCueInstanceId": cue["arrangementInstanceId"],
-    });
-    let content = runtime.content.read(cx);
-    let (path, workspace) = (content.workspace_path.clone(), content.workspace.clone());
-    let (host, scope) = (runtime.host.clone(), path.clone());
-    let answer = runtime.lanes.command(&path, move || {
-        match crate::automation::link::cue(&workspace, &taken)? {
-            Some(cue) => host.invoke("sendNetworkLinkCue", vec![json!(scope), cue]),
-            None => Ok(Value::Null),
-        }
-    });
-    let runtime = runtime.clone();
-    cx.spawn(async move |cx| {
-        let result = answer
-            .await
-            .unwrap_or_else(|_| Err("The cue command worker stopped.".into()));
-        if let Err(failure) = result {
-            cx.update(|cx| error(&runtime, cx, failure));
-        }
-    })
-    .detach();
 }
 
 pub fn take_editor_slide(runtime: &Runtime, item_id: &str, index: usize, cx: &mut App) {
@@ -352,7 +321,7 @@ pub(crate) fn run_native(
                     .ok_or("Live state must be an object.")?
                     .extend(patch.clone());
             }
-            if let Some(cue) = crate::automation::link::cue(&workspace, &live)? {
+            if let Some(cue) = orbit_host::network_link_cue::cue(&workspace, &live)? {
                 let args = vec![json!(expected), cue];
                 if before_save {
                     drop(lanes.command(&expected, move || host.invoke("sendNetworkLinkCue", args)));

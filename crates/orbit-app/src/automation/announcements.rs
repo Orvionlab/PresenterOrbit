@@ -295,6 +295,122 @@ pub fn remote(runtime: &Runtime, request: &Value, cx: &mut gpui::App) -> Result<
     Ok(())
 }
 
+/// Whether a command of a linked computer is running.
+pub fn linked(cx: &gpui::App) -> bool {
+    cx.try_global::<super::remote::Suppressed>()
+        .is_some_and(|suppressed| suppressed.0)
+}
+
+pub fn origin(document: &crate::cues::model::Document) -> Value {
+    json!({
+        "liveItemId": document.item.id,
+        "liveItem": {"selectedArrangementId": document.arrangement},
+        "livePlaylistId": document.playlist,
+        "livePlaylistEntryId": document.entry,
+    })
+}
+
+/// Shows a slide another computer took in the announcement that already runs here, and plays it. The rotation
+/// keeps its own timing, so only the computer that started it advances by itself.
+pub fn follow(
+    runtime: &Runtime,
+    document: &crate::cues::model::Document,
+    cue: &Value,
+    cx: &mut gpui::App,
+) -> bool {
+    let output = runtime.output.read(cx);
+    let player = &output.live["announcements"];
+    if output.announcement_origin != origin(document)
+        || player["item"]["id"] != document.item.id
+        || player["playlistId"].as_str().unwrap_or("") != document.playlist
+    {
+        return false;
+    }
+    let Some(index) = player["item"]["slides"].as_array().and_then(|slides| {
+        slides.iter().position(|slide| {
+            slide["id"] == cue["id"]
+                && slide["arrangementInstanceId"] == cue["arrangementInstanceId"]
+        })
+    }) else {
+        return false;
+    };
+    let selection = if player["player"]["index"] == index {
+        player["selectionId"].as_str().map(str::to_string)
+    } else {
+        None
+    }
+    .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    edit_player(
+        runtime,
+        |player, now| {
+            let mut next = go_to(player, index, now, selection, next_revision());
+            next["player"]["status"] = json!("playing");
+            next["player"]["startedAt"] = json!(now);
+            project(&mut next, now);
+            next
+        },
+        cx,
+    );
+    true
+}
+
+/// Repeats the announcement on the linked computers: its slide, or only whether it plays.
+pub fn share(runtime: &Runtime, slide: bool, cx: &mut gpui::App) {
+    if linked(cx) {
+        return;
+    }
+    let output = runtime.output.read(cx);
+    let player = &output.live["announcements"];
+    let mut taken = output.announcement_origin.clone();
+    if taken["liveItemId"] != player["item"]["id"]
+        || taken["livePlaylistId"].as_str().unwrap_or("")
+            != player["playlistId"].as_str().unwrap_or("")
+    {
+        return;
+    }
+    taken["liveSlideId"] = player["slide"]["id"].clone();
+    taken["liveCueInstanceId"] = player["slide"]["arrangementInstanceId"].clone();
+    let plays = playing(player);
+    let content = runtime.content.read(cx);
+    let (path, workspace) = (content.workspace_path.clone(), content.workspace.clone());
+    let (host, scope) = (runtime.host.clone(), path.clone());
+    let answer = runtime.lanes.command(&path, move || {
+        let send = |cue| host.invoke("sendNetworkLinkCue", vec![json!(scope), cue]);
+        if slide {
+            if let Some(cue) = orbit_host::network_link_cue::cue(&workspace, &taken)? {
+                send(cue)?;
+            }
+        }
+        // A slide arrives playing.
+        if !slide || !plays {
+            let action = if plays { "play" } else { "pause" };
+            send(json!({"type":"showControl","control":"announcement","action":action}))?;
+        }
+        Ok(Value::Null)
+    });
+    let runtime = runtime.clone();
+    cx.spawn(async move |cx| {
+        let result = answer
+            .await
+            .unwrap_or_else(|_| Err("The cue command worker stopped.".into()));
+        if let Err(failure) = result {
+            cx.update(|cx| crate::cues::actions::error(&runtime, cx, failure));
+        }
+    })
+    .detach();
+}
+
+/// What an edit changed for the linked computers: the slide (true), only whether it plays (false), or nothing.
+fn shared_change(before: &Value, after: &Value) -> Option<bool> {
+    if before["selectionId"] != after["selectionId"] {
+        Some(true)
+    } else if playing(before) != playing(after) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 /// The delay and time remaining on a running rotation, in seconds.
 pub fn countdown(player: &Value, now: f64) -> Option<(f64, f64)> {
     let delay = player["player"]["intervalSeconds"].as_f64()?;
@@ -321,7 +437,8 @@ pub fn tick(runtime: &Runtime, cx: &mut gpui::App) {
             .timer(Duration::from_millis(100))
             .await;
         let keep = cx.update(|cx| {
-            runtime.output.update(cx, |output, cx| {
+            let mut change = None;
+            let keep = runtime.output.update(cx, |output, cx| {
                 let now = now_ms();
                 let player = &output.live["announcements"];
                 let Some((_, remaining)) = countdown(player, now) else {
@@ -336,11 +453,16 @@ pub fn tick(runtime: &Runtime, cx: &mut gpui::App) {
                         uuid::Uuid::new_v4().to_string(),
                         next_revision(),
                     );
+                    change = shared_change(player, &next);
                     output.edit_live(|live| live["announcements"] = next);
                 }
                 cx.notify();
                 true
-            })
+            });
+            if let Some(slide) = change {
+                share(&runtime, slide, cx);
+            }
+            keep
         });
         if !keep {
             break;
@@ -355,14 +477,20 @@ pub fn edit_player(
     cx: &mut gpui::App,
 ) {
     let now = now_ms();
-    runtime.output.update(cx, |output, cx| {
+    let changed = runtime.output.update(cx, |output, cx| {
         let player = &output.live["announcements"];
-        if player.is_object() {
-            let next = change(player, now);
-            output.edit_live(|live| live["announcements"] = next);
-            cx.notify();
+        if !player.is_object() {
+            return None;
         }
+        let next = change(player, now);
+        let changed = shared_change(player, &next);
+        output.edit_live(|live| live["announcements"] = next);
+        cx.notify();
+        changed
     });
+    if let Some(slide) = changed {
+        share(runtime, slide, cx);
+    }
     tick(runtime, cx);
 }
 
@@ -437,9 +565,16 @@ impl Announcements {
             Ok(player) => {
                 self.status.clear();
                 self.runtime.output.update(cx, |output, cx| {
+                    output.announcement_origin = json!({
+                        "liveItemId": item_id,
+                        "liveItem": {"selectedArrangementId": arrangement},
+                        "livePlaylistId": "",
+                        "livePlaylistEntryId": "",
+                    });
                     output.edit_live(|live| live["announcements"] = player);
                     cx.notify();
                 });
+                share(&self.runtime, true, cx);
                 tick(&self.runtime, cx);
             }
             Err(error) => self.status = error,

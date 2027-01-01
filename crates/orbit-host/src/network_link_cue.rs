@@ -1,9 +1,6 @@
 //! Native cue identities mapped to Network Link's authored indexes.
 use serde_json::{json, Value};
-pub fn cue(
-    workspace: &impl orbit_host::WorkspaceRead,
-    live: &Value,
-) -> Result<Option<Value>, String> {
+pub fn cue(workspace: &impl crate::WorkspaceRead, live: &Value) -> Result<Option<Value>, String> {
     let Some(item) = workspace.presentation(&live["liveItemId"]) else {
         return Ok(None);
     };
@@ -20,8 +17,8 @@ pub fn cue(
         let arrangement = live["liveItem"]["selectedArrangementId"]
             .as_str()
             .or_else(|| entry["arrangementId"].as_str())
-            .unwrap_or_else(|| crate::cues::model::selected_arrangement_id(item));
-        let cues = orbit_host::Host::presentation_cues(item, arrangement, entry["id"].as_str())?;
+            .unwrap_or_else(|| crate::authoring::selected_arrangement_id(item));
+        let cues = crate::Host::presentation_cues(item, arrangement, entry["id"].as_str())?;
         let index = index(&cues, live)?;
         return Ok(Some(
             json!({"type":"playlist","playlistIndex":playlist_index,"entryIndex":entry_index,"slideIndex":index}),
@@ -36,9 +33,9 @@ pub fn cue(
     }) else {
         return Err("Network Link library membership is unavailable.".into());
     };
-    let cues = orbit_host::Host::presentation_cues(
+    let cues = crate::Host::presentation_cues(
         item,
-        crate::cues::model::selected_arrangement_id(item),
+        crate::authoring::selected_arrangement_id(item),
         None,
     )?;
     Ok(Some(

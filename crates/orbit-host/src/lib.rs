@@ -157,6 +157,7 @@ pub mod ndi_input;
 mod network_link;
 mod network_link_commands;
 mod network_link_controls;
+pub mod network_link_cue;
 mod network_link_discovery;
 mod network_link_membership;
 mod output_arrangement;

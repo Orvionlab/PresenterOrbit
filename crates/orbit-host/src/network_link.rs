@@ -64,6 +64,7 @@ pub enum NetworkLinkShowControl {
     Macro,
     Message,
     StageLayout,
+    Announcement,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -759,7 +760,8 @@ fn requires_control_ack(cue: &NetworkLinkCue) -> bool {
                 NetworkLinkShowControl::Macro
                 | NetworkLinkShowControl::Prop
                 | NetworkLinkShowControl::Message
-                | NetworkLinkShowControl::StageLayout,
+                | NetworkLinkShowControl::StageLayout
+                | NetworkLinkShowControl::Announcement,
             ..
         } => true,
         NetworkLinkCue::ShowControl {
@@ -1078,7 +1080,13 @@ pub fn receive_and_apply(app: &Host, body: &[u8]) -> Result<Value, String> {
     let applied = if announcement
         || matches!(
             command,
-            "macro" | "message" | "prop" | "stageLayout" | "timerDefinition" | "messageDefinition"
+            "macro"
+                | "message"
+                | "prop"
+                | "stageLayout"
+                | "timerDefinition"
+                | "messageDefinition"
+                | "announcement"
         ) {
         state
             .remote_status

@@ -103,6 +103,35 @@ pub fn run(app: &Host, state: &AppState, method: &str, args: &[Value]) -> Result
     }
 }
 
+/// Repeats the slide a remote command put live on the linked computers.
+pub(crate) fn share_live_slide(app: &Host) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    if !state
+        .network_link
+        .lock()
+        .map_err(|_| "Network Link state is unavailable.")?
+        .can_send()
+    {
+        return Ok(());
+    }
+    let snapshot = crate::lock_output_snapshot_state(&state.output_snapshot)?
+        .cache
+        .as_ref()
+        .map(|cached| cached.snapshot.clone())
+        .ok_or("Native output has not accepted a snapshot yet.")?;
+    let path = snapshot["playbackWorkspacePath"].clone();
+    let workspace = {
+        let path = crate::active_workspace(state, path.clone())?;
+        let mut workspace_io = crate::lock_workspace_io(state)?;
+        workspace_io.require_active(&path)?;
+        crate::remote_controls::cached_workspace(&path, workspace_io.revision(&path))?
+    };
+    if let Some(cue) = crate::network_link_cue::cue(&workspace, &snapshot)? {
+        run(app, state, "sendNetworkLinkCue", &[path, cue])?;
+    }
+    Ok(())
+}
+
 fn settings_path(app: &Host) -> Result<PathBuf, String> {
     app.path()
         .app_data_dir()

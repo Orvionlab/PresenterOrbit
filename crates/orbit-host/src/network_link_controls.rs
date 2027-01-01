@@ -173,6 +173,15 @@ fn map_show_control(
         NetworkLinkShowControl::Message => {
             map_message(workspace, workspace_path, index, action, values)
         }
+        NetworkLinkShowControl::Announcement => {
+            if !matches!(action, "play" | "pause") || index.is_some() || values.is_some() {
+                return Err(
+                    "Network Link announcement control must be play or pause without values."
+                        .into(),
+                );
+            }
+            Ok(json!({"command":"announcement","workspacePath":workspace_path,"action":action}))
+        }
         NetworkLinkShowControl::StageLayout => {
             let layout = indexed(workspace, "stageLayouts", index, "stage layout")?;
             let id = target_id(layout, "stage layout")?;

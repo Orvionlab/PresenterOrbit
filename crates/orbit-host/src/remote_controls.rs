@@ -265,7 +265,7 @@ pub(crate) fn validate_target(
     }
     let field = match payload["command"].as_str() {
         // The app resolves the exact occurrence of an announcement cue.
-        Some("libraryCue" | "playlistCue") => return Ok(()),
+        Some("libraryCue" | "playlistCue" | "announcement") => return Ok(()),
         Some("audienceLook") => "audienceLooks",
         Some("prop") if matches!(payload["action"].as_str(), Some("show" | "clear")) => "props",
         Some("prop") => return Err("Prop requires show or clear.".into()),

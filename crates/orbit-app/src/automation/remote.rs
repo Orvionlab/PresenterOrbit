@@ -22,7 +22,8 @@ fn report(runtime: &Runtime, request: &Value, result: Result<(), String>, cx: &m
                 | "messageDefinition"
                 | "presentationDefinition"
                 | "libraryCue"
-                | "playlistCue",
+                | "playlistCue"
+                | "announcement",
             ),
         ) => "applied",
         (Ok(()), _) if request["completion"] == true => "completed",
@@ -115,11 +116,12 @@ pub fn action(
     }
     Ok(action)
 }
+/// Set while a command of a linked computer runs, which must not be sent back.
 #[derive(Default)]
 pub struct Suppressed(pub bool);
 impl gpui::Global for Suppressed {}
 pub fn event(runtime: &Runtime, request: &Value, cx: &mut App) {
-    cx.default_global::<Suppressed>().0 = true;
+    cx.default_global::<Suppressed>().0 = request["linked"] == true;
     dispatch(runtime, request, cx);
     cx.default_global::<Suppressed>().0 = false;
 }
@@ -423,6 +425,11 @@ fn announcement_cue(runtime: &Runtime, request: &Value, cx: &mut App) -> Result<
                 && cue["disabled"] != true
         })
         .ok_or("The requested cue is unavailable. Refresh the remote.")?;
+    if request["linked"] == true
+        && super::announcements::follow(runtime, &document, &document.cues[index], cx)
+    {
+        return Ok(());
+    }
     crate::cues::actions::take(runtime, &document, index, false, false, cx);
     Ok(())
 }

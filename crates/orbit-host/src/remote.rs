@@ -305,6 +305,7 @@ impl RemoteStatusHandle {
                         | "presentationDefinition"
                         | "libraryCue"
                         | "playlistCue"
+                        | "announcement"
                 )
             ))
             || (status == "dispatched"
@@ -365,6 +366,7 @@ impl RemoteStatusHandle {
                         | "messageDefinition"
                         | "libraryCue"
                         | "playlistCue"
+                        | "announcement"
                 )
             })
             .ok_or("Unsupported Network Link renderer command.")?;
@@ -392,6 +394,7 @@ impl RemoteStatusHandle {
         );
         let mut event = payload.clone();
         event["requestId"] = json!(request_id);
+        event["linked"] = json!(true);
         let queued = json!({
             "ok":true,
             "status":"queued",
@@ -1660,7 +1663,19 @@ fn execute_command(
     }
     if uses_native_command_path(command) {
         return match crate::execute_native_remote_command(app, command, &payload) {
-            Ok(result) => (native_command_outcome(&result), result),
+            Ok(mut result) => {
+                if result["changed"] == true
+                    && matches!(
+                        command,
+                        "cue" | "libraryCue" | "playlistCue" | "nextSlide" | "previousSlide"
+                    )
+                {
+                    if let Err(error) = crate::network_link_commands::share_live_slide(app) {
+                        result["linkError"] = json!(error);
+                    }
+                }
+                (native_command_outcome(&result), result)
+            }
             Err(error) => (
                 Failed,
                 json!({

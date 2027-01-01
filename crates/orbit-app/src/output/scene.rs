@@ -47,6 +47,8 @@ pub struct Output {
     pub live: Arc<Value>,
     pub held: Option<Held>,
     pub(crate) announcement_clock_running: bool,
+    /// Where the announcement on air was taken from, as Network Link names it.
+    pub(crate) announcement_origin: Value,
     pub audience_look: Option<super::looks::LiveLook>,
     pub snapshot: Option<Arc<Value>>,
     pub preview: PreviewPreferences,
@@ -103,6 +105,7 @@ impl Default for Output {
             })),
             held: None,
             announcement_clock_running: false,
+            announcement_origin: Value::Null,
             snapshot: None,
             preview: PreviewPreferences::default(),
             pattern_target: String::new(),
