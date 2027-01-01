@@ -297,7 +297,15 @@ impl RemoteStatusHandle {
         if (status == "applied"
             && !matches!(
                 command,
-                Some("audienceLook" | "stageLayout" | "timerDefinition" | "messageDefinition")
+                Some(
+                    "audienceLook"
+                        | "stageLayout"
+                        | "timerDefinition"
+                        | "messageDefinition"
+                        | "presentationDefinition"
+                        | "libraryCue"
+                        | "playlistCue"
+                )
             ))
             || (status == "dispatched"
                 && !matches!(
@@ -1584,16 +1592,27 @@ fn execute_command(
         return (Invalid, json!({ "ok": false, "error": error }));
     }
     let command = payload["command"].as_str().expect("validated command");
-    if matches!(
-        command,
-        "audienceLook"
-            | "macro"
-            | "message"
-            | "stageLayout"
-            | "clearGroup"
-            | "audioInput"
-            | "videoInput"
-    ) || crate::remote_definitions::is_definition_command(command)
+    let announcement = if matches!(command, "libraryCue" | "playlistCue") {
+        match crate::remote_controls::is_announcement_cue(app.state::<crate::AppState>(), &payload)
+        {
+            Ok(announcement) => announcement,
+            Err(error) => return (Failed, json!({"ok":false,"error":error})),
+        }
+    } else {
+        false
+    };
+    if announcement
+        || matches!(
+            command,
+            "audienceLook"
+                | "macro"
+                | "message"
+                | "stageLayout"
+                | "clearGroup"
+                | "audioInput"
+                | "videoInput"
+        )
+        || crate::remote_definitions::is_definition_command(command)
     {
         let state = app.state::<crate::AppState>();
         let mut workspace_io = match crate::lock_workspace_io(state) {
@@ -1686,6 +1705,7 @@ fn validate_command(payload: &Value, local_mcp: bool) -> Result<(), &'static str
                 | "videoInput"
                 | "timerDefinition"
                 | "messageDefinition"
+                | "presentationDefinition"
                 | "announcement"
                 | "focus"
                 | "screens"

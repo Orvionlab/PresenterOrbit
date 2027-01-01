@@ -1,4 +1,4 @@
-//! Remote editing of persisted timer and message definitions.
+//! Remote editing of persisted timer, message and presentation definitions.
 //!
 //! The remote only accepts an edit after the exact persisted target has been
 //! validated here while the workspace operation lock is held. The renderer then
@@ -9,11 +9,15 @@ use serde_json::{json, Map, Value};
 
 const MAX_NAME_CHARS: usize = 200;
 const MAX_TEXT_CHARS: usize = 2000;
+const MAX_NOTES_CHARS: usize = 10_000;
 const MAX_TOKEN_VALUES: usize = 64;
 const MAX_DURATION_SECONDS: f64 = 359_999.0;
 
 pub(crate) fn is_definition_command(command: &str) -> bool {
-    matches!(command, "timerDefinition" | "messageDefinition")
+    matches!(
+        command,
+        "timerDefinition" | "messageDefinition" | "presentationDefinition"
+    )
 }
 
 fn only_keys(payload: &Value, allowed: &[&str]) -> Result<(), &'static str> {
@@ -74,6 +78,32 @@ pub(crate) fn validate_payload(payload: &Value) -> Result<(), &'static str> {
             }
         }
         return Ok(());
+    }
+    if payload["command"] == "presentationDefinition" {
+        only_keys(
+            payload,
+            &[
+                "command",
+                "workspacePath",
+                "id",
+                "operatorNotes",
+                "destination",
+            ],
+        )?;
+        let valid = match (payload.get("operatorNotes"), payload.get("destination")) {
+            (Some(notes), None) => notes
+                .as_str()
+                .is_some_and(|text| text.chars().count() <= MAX_NOTES_CHARS),
+            (None, Some(destination)) => {
+                matches!(destination.as_str(), Some("presentation" | "announcements"))
+            }
+            _ => false,
+        };
+        return if valid {
+            Ok(())
+        } else {
+            Err("A presentation edit requires either valid operatorNotes or a valid destination.")
+        };
     }
     only_keys(
         payload,
@@ -193,6 +223,12 @@ pub(crate) fn validate_persisted(
     let id = payload["id"].as_str().ok_or("A target id is required.")?;
     if payload["command"] == "timerDefinition" {
         let _timer = find(workspace, "countdownTimers", id)?;
+        return Ok(());
+    }
+    if payload["command"] == "presentationDefinition" {
+        workspace
+            .presentation(&payload["id"])
+            .ok_or("Target is unavailable in the active workspace.")?;
         return Ok(());
     }
     let message = find(workspace, "messages", id)?;

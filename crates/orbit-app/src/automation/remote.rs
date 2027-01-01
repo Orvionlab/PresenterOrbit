@@ -15,7 +15,15 @@ fn report(runtime: &Runtime, request: &Value, result: Result<(), String>, cx: &m
         (Err(_), _) => "error",
         (
             Ok(()),
-            Some("audienceLook" | "stageLayout" | "timerDefinition" | "messageDefinition"),
+            Some(
+                "audienceLook"
+                | "stageLayout"
+                | "timerDefinition"
+                | "messageDefinition"
+                | "presentationDefinition"
+                | "libraryCue"
+                | "playlistCue",
+            ),
         ) => "applied",
         (Ok(()), _) if request["completion"] == true => "completed",
         (Ok(()), _) => "dispatched",
@@ -202,6 +210,15 @@ fn dispatch(runtime: &Runtime, request: &Value, cx: &mut App) {
         definitions(runtime, request, cx);
         return;
     }
+    if command == "presentationDefinition" {
+        presentation(runtime, request, cx);
+        return;
+    }
+    if matches!(command, "libraryCue" | "playlistCue") {
+        let result = announcement_cue(runtime, request, cx);
+        report(runtime, request, result, cx);
+        return;
+    }
     if command == "stageLayout" {
         let screen = request["screenId"].as_str().unwrap_or("");
         let output = runtime.output.read(cx);
@@ -352,6 +369,76 @@ fn macro_run(runtime: &Runtime, request: &Value, cx: &mut App) {
         } else {
             Err(errors.join("; "))
         };
+        cx.update(|cx| report(&runtime, &request, result, cx));
+    })
+    .detach();
+}
+/// The host sends the cues of presentations that play on the announcements layer.
+fn announcement_cue(runtime: &Runtime, request: &Value, cx: &mut App) -> Result<(), String> {
+    use crate::cues::model;
+    if runtime.output.read(cx).committed_revision == 0 {
+        return Err("The output is not ready.".into());
+    }
+    let content = runtime.content.read(cx);
+    let text = |field: &str| request[field].as_str().unwrap_or_default();
+    let item = content
+        .items
+        .get(text("presentationId"))
+        .cloned()
+        .ok_or("Presentation is unavailable.")?;
+    let (playlist, entry, arrangement) = if request["command"] == "playlistCue" {
+        let entry = content
+            .playlist(text("playlistId"))
+            .and_then(|playlist| {
+                playlist.entries.iter().find(|entry| {
+                    entry.id == text("playlistEntryId")
+                        && (entry.item_id == item.id || entry.linked_item_id == item.id)
+                })
+            })
+            .ok_or("Playlist occurrence is unavailable.")?;
+        (
+            text("playlistId").to_string(),
+            entry.id.clone(),
+            model::existing_arrangement_id(&item.value, &entry.arrangement_id).to_string(),
+        )
+    } else {
+        let arrangement = request["arrangementId"]
+            .as_str()
+            .unwrap_or_else(|| model::selected_arrangement_id(&item.value));
+        (String::new(), String::new(), arrangement.to_string())
+    };
+    let document = model::DocumentSeed {
+        item,
+        playlist,
+        entry,
+        arrangement,
+    }
+    .resolve()?;
+    let index = document
+        .cues
+        .iter()
+        .position(|cue| {
+            cue["id"] == request["slideId"]
+                && cue["arrangementInstanceId"] == request["cueInstanceId"]
+                && cue["disabled"] != true
+        })
+        .ok_or("The requested cue is unavailable. Refresh the remote.")?;
+    crate::cues::actions::take(runtime, &document, index, false, false, cx);
+    Ok(())
+}
+fn presentation(runtime: &Runtime, request: &Value, cx: &mut App) {
+    let operation = match request["destination"].as_str() {
+        Some(destination) => crate::cues::flow::set_destination(destination),
+        None => json!({"type":"setOperatorNotes","operatorNotes":request["operatorNotes"]}),
+    };
+    let id = request["id"].as_str().unwrap_or_default();
+    let saved = crate::cues::actions::mutate_checked(runtime, id, operation, cx);
+    let (runtime, request) = (runtime.clone(), request.clone());
+    cx.spawn(async move |cx| {
+        let result = saved
+            .await
+            .map(|_| ())
+            .ok_or_else(|| "The presentation could not be saved.".to_string());
         cx.update(|cx| report(&runtime, &request, result, cx));
     })
     .detach();

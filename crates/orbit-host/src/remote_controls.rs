@@ -226,6 +226,22 @@ pub(crate) fn validate_workspace_command(
     validate_target(&workspace, payload)
 }
 
+/// Whether a cue belongs to a presentation that plays on the announcements layer, which the app's player runs.
+pub(crate) fn is_announcement_cue(state: &AppState, payload: &Value) -> Result<bool, String> {
+    let path = state
+        .active_workspace
+        .lock()
+        .map_err(|_| "Workspace state is unavailable.")?
+        .clone()
+        .ok_or("An active workspace is required.")?;
+    let mut workspace_io = crate::lock_workspace_io(state)?;
+    let workspace = cached_workspace(&path, workspace_io.revision(&path))?;
+    Ok(
+        crate::WorkspaceRead::presentation(&workspace, &payload["presentationId"])
+            .is_some_and(|item| item["destination"] == "announcements"),
+    )
+}
+
 fn macro_has_enabled_actions(entry: &Value) -> bool {
     entry
         .get("actions")
@@ -248,6 +264,8 @@ pub(crate) fn validate_target(
         return crate::remote_definitions::validate_persisted(workspace, payload);
     }
     let field = match payload["command"].as_str() {
+        // The app resolves the exact occurrence of an announcement cue.
+        Some("libraryCue" | "playlistCue") => return Ok(()),
         Some("audienceLook") => "audienceLooks",
         Some("prop") if matches!(payload["action"].as_str(), Some("show" | "clear")) => "props",
         Some("prop") => return Err("Prop requires show or clear.".into()),

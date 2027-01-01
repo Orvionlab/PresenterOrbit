@@ -263,6 +263,8 @@ fn modern_presentation_source(
         "arrangements": arrangements,
         "groupSettings": group_settings,
         "selectedArrangementId": item.get("selectedArrangementId"),
+        "operatorNotes": item.get("operatorNotes"),
+        "destination": item.get("destination"),
         "timeline": item.get("timeline")
     })
 }
