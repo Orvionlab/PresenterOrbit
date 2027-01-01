@@ -97,6 +97,48 @@ pub(super) struct AppBackend {
     pub mcp_session: Option<uuid::Uuid>,
 }
 
+impl AppBackend {
+    /// The size of the preview in the app, so the decoders and cached frames of a screen keep one size.
+    fn preview_size(&self, screen: &str) -> Result<(u32, u32), String> {
+        Ok(self
+            .app
+            .state::<crate::AppState>()
+            .native_preview_request_sizes
+            .lock()
+            .map_err(|_| "Native preview request state is unavailable.")?
+            .get(screen)
+            .copied()
+            .unwrap_or((640, 360)))
+    }
+
+    /// The live picture of a screen, again and again: none when it did not change.
+    pub fn live_pictures(
+        self,
+        screen: String,
+        size: u32,
+    ) -> impl FnMut() -> Result<Option<Vec<u8>>, String> + Send {
+        let mut program = (self.app.state::<crate::ProgramPlayback>().pictures)(&self.app);
+        move || {
+            let (width, height) = self.preview_size(&screen)?;
+            let image = match program(&screen, width, height)? {
+                Some(pixels) if pixels.len() == 1 => return Ok(None),
+                Some(pixels) => modern::thumbnail::frame_image(
+                    crate::native_compositor::NativeFrame {
+                        width: width as usize,
+                        height: height as usize,
+                        pixels,
+                        dynamic_media: true,
+                    },
+                    size.min(width.max(height)),
+                    modern::thumbnail::ThumbnailType::Jpeg,
+                )?,
+                None => self.output_image(&screen, size)?,
+            };
+            Ok(Some(image.body))
+        }
+    }
+}
+
 impl Backend for AppBackend {
     fn serve_http(&self, stream: TcpStream) {
         super::handle_connection(stream, &self.app, &self.shared, &self.hub, self.mcp_session);
@@ -210,14 +252,7 @@ impl Backend for AppBackend {
         {
             return Err("The screen is unavailable.".into());
         }
-        // Share the size of the preview in the app, so its decoders and cached frames keep one size.
-        let (width, height) = state
-            .native_preview_request_sizes
-            .lock()
-            .map_err(|_| "Native preview request state is unavailable.")?
-            .get(screen)
-            .copied()
-            .unwrap_or((640, 360));
+        let (width, height) = self.preview_size(screen)?;
         let (frame, _) = self.app.render_output_bgra_frame(
             screen,
             width,

@@ -1725,13 +1725,17 @@ fn apply_audio_settings(
 }
 
 type ProgramClock = fn(&Host, &Value, bool) -> Result<Value, String>;
+/// BGRA pixels of a screen at a size: none when the program does not draw it, one byte when nothing is newer.
+pub type ProgramPicture = Box<dyn FnMut(&str, u32, u32) -> Result<Option<Vec<u8>>, String> + Send>;
 
-/// Reaches the media clocks of the program, which run in the output process.
+/// Reaches the media clocks and pictures of the program, which run in the output process.
 pub struct ProgramPlayback {
     /// The clock of the audio (true) or the background of this output snapshot, or null.
     pub read: ProgramClock,
     /// Runs a `controlPlayback` command on the program and the local preview.
     pub control: fn(&Host, Value) -> Result<Value, String>,
+    /// Opens a feed of the pictures that the program shows.
+    pub pictures: fn(&Host) -> ProgramPicture,
 }
 
 fn control_playback(app: &Host, state: &AppState, value: Value) -> Result<Value, String> {

@@ -209,20 +209,10 @@ pub(in super::super) fn frame_image(
     encode_thumbnail(DynamicImage::ImageRgba8(rgba), quality, kind)
 }
 
-/// An image for the browser page, named by the IDs of `/api/v1/status`:
-/// `slide?presentation=&slide=`, or `media`, `props`, `stageLayouts` or `output` with `?id=`.
-pub(in super::super::super) fn browser_image(
-    backend: &dyn Backend,
-    target: &str,
-) -> Result<ThumbnailResponse, String> {
-    let (kind, query) = target.split_once('?').unwrap_or((target, ""));
-    let query: HashMap<_, _> = url::form_urlencoded::parse(query.as_bytes()).collect();
-    let required = |name: &str| {
-        query
-            .get(name)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| format!("The {name} parameter is required."))
-    };
+type ImageQuery<'a> = HashMap<std::borrow::Cow<'a, str>, std::borrow::Cow<'a, str>>;
+
+fn image_query(query: &str) -> Result<(ImageQuery<'_>, u32), String> {
+    let query: ImageQuery = url::form_urlencoded::parse(query.as_bytes()).collect();
     let size = match query.get("size") {
         None => DEFAULT_QUALITY,
         Some(size) => size
@@ -230,6 +220,34 @@ pub(in super::super::super) fn browser_image(
             .ok()
             .filter(|size| (1..=MAX_QUALITY).contains(size))
             .ok_or_else(|| format!("The size must be between 1 and {MAX_QUALITY}."))?,
+    };
+    Ok((query, size))
+}
+
+/// The screen and size of a live picture request, with its first picture.
+pub(in super::super::super) fn live_target(
+    backend: &dyn Backend,
+    query: &str,
+) -> Result<(Vec<u8>, String, u32), String> {
+    let (query, size) = image_query(query)?;
+    let screen = query.get("id").ok_or("The id parameter is required.")?;
+    let first = backend.output_image(screen, size)?;
+    Ok((first.body, screen.to_string(), size))
+}
+
+/// An image for the browser page, named by the IDs of `/api/v1/status`:
+/// `slide?presentation=&slide=`, or `media`, `props`, `stageLayouts` or `output` with `?id=`.
+pub(in super::super::super) fn browser_image(
+    backend: &dyn Backend,
+    target: &str,
+) -> Result<ThumbnailResponse, String> {
+    let (kind, query) = target.split_once('?').unwrap_or((target, ""));
+    let (query, size) = image_query(query)?;
+    let required = |name: &str| {
+        query
+            .get(name)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| format!("The {name} parameter is required."))
     };
     if kind == "output" {
         return backend.output_image(required("id")?, size);

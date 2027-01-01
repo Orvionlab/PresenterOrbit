@@ -1,4 +1,4 @@
-//! Server-Sent Events push channel for `GET /api/v1/events`.
+//! Server-Sent Events push channel for `GET /api/v1/events`, and the live pictures of an output.
 //!
 //! Every stream runs on its own thread so the single accept loop keeps serving
 //! other requests. Streams wait on one shared [`EventHub`]: status updates bump
@@ -16,7 +16,11 @@ use serde_json::{json, Value};
 
 use super::{write_json_response, CORS_HEADERS};
 
-pub(super) const MAX_EVENT_STREAMS: usize = 4;
+pub(super) const MAX_EVENT_STREAMS: usize = 8;
+const PICTURE_INTERVAL: Duration = Duration::from_millis(66);
+const STILL_INTERVAL: Duration = Duration::from_millis(250);
+/// Unchanged pictures before an output counts as still; a transition can start a moment after its cue.
+const STILL_AFTER: u32 = 15;
 const STREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(3);
 const STOP_WAIT: Duration = Duration::from_secs(2);
 
@@ -287,4 +291,96 @@ pub(super) fn serve_event_stream_with<F>(
             &json!({ "error": format!("Event stream thread could not start: {error}") }),
         );
     }
+}
+
+/// Sends an output as motion JPEG, which an `<img>` shows as it arrives. A still output is sampled less often, and
+/// a status change wakes it at once.
+pub(super) fn serve_picture_stream<F>(
+    mut stream: TcpStream,
+    hub: &Arc<EventHub>,
+    first: Vec<u8>,
+    picture: F,
+) where
+    F: FnMut() -> Result<Option<Vec<u8>>, String> + Send + 'static,
+{
+    let Some(slot) = hub.try_acquire() else {
+        return write_json_response(
+            &mut stream,
+            503,
+            &json!({ "error": "Too many event streams are open." }),
+        );
+    };
+    if stream
+        .set_write_timeout(Some(STREAM_WRITE_TIMEOUT))
+        .is_err()
+    {
+        return;
+    }
+    // A failed spawn drops the connection, which the page retries.
+    let _ = thread::Builder::new()
+        .name("presenter-orbit-remote-picture".to_string())
+        .spawn(move || run_picture_stream(&mut stream, &slot, first, picture));
+}
+
+fn run_picture_stream<W: Write>(
+    writer: &mut W,
+    slot: &StreamSlot,
+    first: Vec<u8>,
+    mut picture: impl FnMut() -> Result<Option<Vec<u8>>, String>,
+) -> io::Result<()> {
+    writer.write_all(
+        b"HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n--frame\r\n",
+    )?;
+    write_picture(writer, &first)?;
+    let (mut last, mut written, mut unchanged) = (first, Instant::now(), 0);
+    loop {
+        let seen = slot.hub.generation();
+        let started = Instant::now();
+        // An output that is being replaced has no picture for a moment.
+        let next = picture().ok().flatten().filter(|next| *next != last);
+        if next.is_some() {
+            unchanged = 0;
+        } else {
+            unchanged += 1;
+        }
+        // Chromium shows a picture only when the next one arrives, so the last one of a change goes out twice. Later
+        // repeats are how a closed browser is noticed.
+        if next.is_some() || unchanged == 1 || written.elapsed() >= Duration::from_secs(5) {
+            if let Some(next) = next {
+                last = next;
+            }
+            write_picture(writer, &last)?;
+            written = Instant::now();
+        }
+        let closed = if unchanged < STILL_AFTER {
+            let rest = PICTURE_INTERVAL.saturating_sub(started.elapsed());
+            slot.hub.pause(slot.run, rest)
+        } else {
+            match slot.hub.wait(slot.run, seen, STILL_INTERVAL) {
+                Wake::Closed => true,
+                Wake::Changed => {
+                    unchanged = 0;
+                    false
+                }
+                Wake::Timeout => false,
+            }
+        };
+        if closed {
+            return Ok(());
+        }
+    }
+}
+
+/// Browsers show a part once the boundary after it arrives, so that one closes every picture.
+fn write_picture<W: Write>(writer: &mut W, jpeg: &[u8]) -> io::Result<()> {
+    writer.write_all(
+        format!(
+            "Content-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
+            jpeg.len()
+        )
+        .as_bytes(),
+    )?;
+    writer.write_all(jpeg)?;
+    writer.write_all(b"\r\n--frame\r\n")?;
+    writer.flush()
 }

@@ -1482,6 +1482,18 @@ fn handle_connection(
             hub: Arc::clone(hub),
             mcp_session: None,
         };
+        if let Some(query) = path.strip_prefix("/api/v1/image/live?") {
+            match remote_pro7::modern::thumbnail::live_target(&backend, query) {
+                Ok((first, screen, size)) => remote_events::serve_picture_stream(
+                    stream,
+                    hub,
+                    first,
+                    backend.live_pictures(screen, size),
+                ),
+                Err(error) => write_json_response(&mut stream, 404, &json!({ "error": error })),
+            }
+            return;
+        }
         let Some(target) = path.strip_prefix("/api/v1/image/") else {
             // A layer that plays nothing has no clock.
             let clock =

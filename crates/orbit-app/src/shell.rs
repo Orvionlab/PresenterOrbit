@@ -206,6 +206,7 @@ pub fn build_host_with(
     states.insert(orbit_host::ProgramPlayback {
         read: crate::automation::transport::program_clock,
         control: crate::state::runtime::control_playback,
+        pictures: crate::output_process::program_pictures,
     });
     if cfg!(debug_assertions) || data_directory_override.is_some() {
         states.insert(orbit_host::SkipLegacySettings);

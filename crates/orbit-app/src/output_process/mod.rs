@@ -16,6 +16,21 @@ pub struct OutputRoute(
     pub(crate) std::sync::atomic::AtomicU64,
 );
 
+/// The pictures the program shows, as the preview in the app gets them.
+pub fn program_pictures(host: &orbit_host::Host) -> orbit_host::ProgramPicture {
+    let host = host.clone();
+    let mut stream = client::MonitorStream::default();
+    Box::new(move |screen, width, height| {
+        let link = host
+            .try_state::<OutputRoute>()
+            .and_then(|route| route.0.get());
+        match link {
+            Some(link) => link.monitor_frame(&mut stream, screen, 0, width, height),
+            None => Ok(None),
+        }
+    })
+}
+
 impl OutputRoute {
     pub fn start(
         &self,

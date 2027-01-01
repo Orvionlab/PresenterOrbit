@@ -7,8 +7,8 @@
 <meta name="mobile-web-app-capable" content="yes">
 <title>Presenter Orbit Remote</title>
 <style>
-:root{color-scheme:dark;--bg:#1f1f1f;--shell:#202020;--panel:#2f2f2f;--strong:#252525;--soft:#3f3f3f;--field:#1f1f1f;--matte:#050607;--text:#f2f2f2;--muted:#bdbdbd;--subtle:#8f8f8f;--border:#555;--line:#3f3f3f;--control:#242424;--hover:#3b3b3b;--accent:#2f78bf;--selected:#1d73c9;--selected-soft:#2f5070;--live:#f7a600;--on-live:#050607;--danger:#b43c3c;--focus:#5aa7ff;--on:#30d56f;--thumb:190px}
-@media (prefers-color-scheme:light){:root{color-scheme:light;--bg:#f4f5f7;--shell:#e8ebef;--panel:#f8fafc;--strong:#eef2f6;--soft:#e7edf4;--field:#fff;--matte:#102033;--text:#1f2933;--muted:#607085;--subtle:#7b8794;--border:#c8d2df;--line:#d6dde6;--control:#fff;--hover:#e7edf4;--accent:#155fa8;--selected:#155fa8;--selected-soft:#c6ddf5;--focus:#155fa8;--on:#17884c}}
+:root{color-scheme:dark;--bg:#1f1f1f;--shell:#202020;--panel:#2f2f2f;--strong:#252525;--soft:#3f3f3f;--field:#1f1f1f;--matte:#050607;--text:#f2f2f2;--muted:#bdbdbd;--subtle:#8f8f8f;--border:#555;--line:#3f3f3f;--control:#242424;--hover:#3b3b3b;--accent:#2f78bf;--selected:#1d73c9;--selected-soft:#2f5070;--live:#f7a600;--on-live:#050607;--danger:#b43c3c;--focus:#5aa7ff;--on:#30d56f;--thumb:190px;--dot-line:#151515}
+@media (prefers-color-scheme:light){:root{color-scheme:light;--bg:#f4f5f7;--shell:#e8ebef;--panel:#f8fafc;--strong:#eef2f6;--soft:#e7edf4;--field:#fff;--matte:#102033;--text:#1f2933;--muted:#607085;--subtle:#7b8794;--border:#c8d2df;--line:#d6dde6;--control:#fff;--hover:#e7edf4;--accent:#155fa8;--selected:#155fa8;--selected-soft:#c6ddf5;--focus:#155fa8;--on:#17884c;--dot-line:#c7d0dc}}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 html,body{height:100%}
@@ -68,7 +68,7 @@ body[data-view=show] #media,body[data-view=show] #controls,body[data-view=live] 
 #slides-title{flex:1;min-width:0}
 #back{display:none}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(var(--thumb),100%),1fr));gap:10px;padding:10px}
-.cue{display:flex;flex-direction:column;padding:0;overflow:hidden;border:2px solid var(--line);background:var(--strong);text-align:left}
+.cue{position:relative;display:flex;flex-direction:column;padding:0;border:2px solid var(--line);background:var(--strong);text-align:left}
 .cue:hover{border-color:var(--border)}
 .cue.live{border-color:var(--live);box-shadow:none}
 .cue.live .caption{background:var(--live)!important;color:var(--on-live)!important}
@@ -81,8 +81,9 @@ body[data-view=show] #media,body[data-view=show] #controls,body[data-view=live] 
 .textlist .cue{flex-direction:row}
 .textlist .picture{display:none}
 .textlist .caption{width:120px;flex:none}
-.dots{position:absolute;inset:auto 0 4px;display:flex;flex-wrap:wrap;justify-content:center;gap:3px}
-.dots i{width:9px;height:9px;border:1px solid #151515;border-radius:50%;background:#bdbdbd}
+.cue .picture,.cue .caption{border-radius:2px}
+.dots{position:absolute;inset:auto 0 -7px;display:flex;flex-wrap:wrap;justify-content:center;gap:3px}
+.dots i{width:11px;height:11px;border:1px solid var(--dot-line);border-radius:50%;background:var(--border)}
 .dots i.shown{background:var(--on)}
 .cue .words{display:none}
 .textlist .words{display:block;flex:1;padding:6px 10px;white-space:pre-line}
@@ -210,9 +211,30 @@ function toast(text, bad = false) {
   clearTimeout(toastTimer); toastTimer = setTimeout(() => { node.hidden = true; }, bad ? 6000 : 1800);
 }
 const picture = (kind, query, size) => `/api/v1/image/${kind}?${new URLSearchParams({...query, size, v: S.workspaceRevision})}`;
+// A browser opens six connections to Orbit. Loading two pictures at a time keeps room for commands and the live output.
+const waiting = [];
+let loading = 0;
+const seen = new IntersectionObserver(entries => {
+  for (const {target, isIntersecting} of entries) {
+    const at = waiting.indexOf(target);
+    if (isIntersecting && at < 0) waiting.push(target); else if (!isIntersecting && at >= 0) waiting.splice(at, 1);
+  }
+  loadPictures();
+}, {rootMargin: '200px'});
+function loadPictures() {
+  while (loading < 2 && waiting.length) {
+    const image = waiting.shift();
+    seen.unobserve(image);
+    if (!image.isConnected) continue;
+    loading++;
+    const done = () => { loading--; loadPictures(); };
+    image.onload = done; image.onerror = () => { image.remove(); done(); };
+    image.src = image.dataset.src;
+  }
+}
 function frame(source, words = '') {
-  const image = el('img', {alt: '', loading: 'lazy', decoding: 'async', src: source});
-  image.onerror = () => image.remove();
+  const image = el('img', {alt: '', decoding: 'async', data: {src: source}});
+  seen.observe(image);
   return el('div', {className: 'picture'}, el('span', {textContent: words}), image);
 }
 const time = seconds => { const whole = Math.floor(Math.abs(seconds)), hours = Math.floor(whole / 3600); return `${seconds < 0 ? '-' : ''}${hours ? `${hours}:${String(Math.floor(whole / 60) % 60).padStart(2, '0')}` : Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`; };
@@ -248,18 +270,23 @@ function open(view) {
   document.body.dataset.view = view; store('view', view);
   for (const node of $('nav').children) node.toggleAttribute('aria-current', false);
   $(`nav-${view}`).setAttribute('aria-current', 'page');
-  render(); void readClocks(); void showOutput(true);
+  render(); void readClocks(); showOutput();
 }
 $('nav').append(...Object.entries(views).map(([id, name]) => button(name, () => open(id), {id: `nav-${id}`})));
 $('clear-all').onclick = () => send({command: 'clearAll'});
 $('back').onclick = () => { delete document.body.dataset.open; };
 $('filter').oninput = () => render();
-const step = () => [button('Previous', () => send({command: 'previousSlide'})), button('Next', () => send({command: 'nextSlide'}), {className: 'primary'})];
+// With nothing live, Next starts the presentation that is open.
+function go(command) {
+  const first = command === 'nextSlide' && !S?.presentation && document.body.dataset.view === 'show' && document.querySelector('#cues .cue:not(:disabled)');
+  return first ? first.click() : send({command});
+}
+const step = () => [button('Previous', () => go('previousSlide')), button('Next', () => go('nextSlide'), {className: 'primary'})];
 $('pad').append(...step());
 document.addEventListener('keydown', event => {
-  if (event.target.closest('input,select,button,summary') || event.ctrlKey || event.altKey || event.metaKey || !['show', 'live'].includes(document.body.dataset.view)) return;
+  if (event.target.closest('input,select') || (event.key === ' ' && event.target.closest('button,summary')) || event.repeat || event.ctrlKey || event.altKey || event.metaKey || !['show', 'live'].includes(document.body.dataset.view)) return;
   const command = {ArrowRight: 'nextSlide', ArrowDown: 'nextSlide', PageDown: 'nextSlide', ' ': 'nextSlide', ArrowLeft: 'previousSlide', ArrowUp: 'previousSlide', PageUp: 'previousSlide'}[event.key];
-  if (command) { event.preventDefault(); void send({command}); }
+  if (command) { event.preventDefault(); void go(command); }
 });
 
 // Show: list, slides
@@ -313,8 +340,8 @@ function renderSlides() {
   const now = selection();
   $('slides-title').textContent = now?.name ?? '';
   pane('options', [layout, now?.arrangements?.map(entry => [entry.id, entry.title]), now?.arrangement], () => [
-    now?.arrangements?.length ? el('select', {ariaLabel: 'Arrangement', onchange: event => { picked = {...picked, arrangement: event.target.value}; render(); }}, now.arrangements.map(entry => el('option', {value: entry.id, textContent: entry.title, selected: entry.id === now.arrangement}))) : null,
-    el('input', {type: 'range', min: 110, max: 420, value: store('thumb') || (innerWidth <= 760 ? 150 : 190), ariaLabel: 'Preview size', hidden: layout !== 'grid', oninput: event => { store('thumb', event.target.value); document.documentElement.style.setProperty('--thumb', `${event.target.value}px`); }}),
+    now?.arrangements?.length ? el('select', {ariaLabel: 'Arrangement', onchange: event => { event.target.blur(); picked = {...picked, arrangement: event.target.value}; render(); }}, now.arrangements.map(entry => el('option', {value: entry.id, textContent: entry.title, selected: entry.id === now.arrangement}))) : null,
+    el('input', {type: 'range', min: 110, max: 420, value: store('thumb') || (innerWidth <= 760 ? 150 : 190), ariaLabel: 'Preview size', hidden: layout !== 'grid', onpointerup: event => event.target.blur(), oninput: event => { store('thumb', event.target.value); document.documentElement.style.setProperty('--thumb', `${event.target.value}px`); }}),
     el('div', {className: 'segments'}, [['grid', 'Grid'], ['list', 'Text']].map(([id, name]) => button(name, () => { layout = id; store('layout', id); render(); }, {ariaPressed: String(layout === id), data: {key: id}}))),
   ]);
   $('cues').className = layout === 'list' ? 'textlist' : '';
@@ -331,10 +358,10 @@ function renderSlides() {
       const caption = el('span', {className: 'caption'}, el('b', {textContent: slide.index}), el('span', {className: 'ellipsis', textContent: [group, slide.title].filter(Boolean).join(' · ')}));
       if (/^#[0-9a-f]{6}$/i.test(color)) { caption.style.background = color; caption.style.color = dark ? '#fff' : '#050607'; }
       const preview = frame(picture('slide', {presentation: now.presentation, slide: slide.id}, 480), slide.text ?? '');
-      if (builds.get(slide.id)) preview.append(el('div', {className: 'dots', title: `${builds.get(slide.id)} builds`}, Array.from({length: builds.get(slide.id)}, () => el('i'))));
+      const dots = builds.get(slide.id) ? el('div', {className: 'dots', title: `${builds.get(slide.id)} builds`}, Array.from({length: builds.get(slide.id)}, () => el('i'))) : null;
       return el('button', {type: 'button', className: 'cue', disabled: slide.disabled, ariaLabel: `${slide.index}. ${group || slide.title || ''} ${slide.text ?? ''}`, data: {slide: slide.id, instance: slide.cueInstanceId ?? '', key: `${slide.id}/${slide.cueInstanceId ?? ''}`},
         onclick: () => send({...now.cue, slideId: slide.id, cueInstanceId: slide.cueInstanceId ?? null, advanceBuilds: true})},
-      preview, caption, el('span', {className: 'words', textContent: slide.text ?? ''}));
+      preview, caption, el('span', {className: 'words', textContent: slide.text ?? ''}), dots);
     }));
   });
   const live = now && S.presentation?.id === now.presentation && (S.presentation.playlistEntryId ?? null) === now.entry ? S.currentSlide : null;
@@ -353,8 +380,8 @@ function renderLive() {
   const list = screens();
   if (!list.some(screen => screen.id === output)) output = (list.find(screen => screen.type !== 'stage') ?? list[0])?.id ?? null;
   pane('program', [output, list.map(screen => [screen.id, screen.label, screen.active])], () => [
-    el('figure', {}, el('div', {className: 'picture'}, el('img', {id: 'output', alt: 'Live output'})),
-      el('figcaption', {}, list.length > 1 ? el('select', {ariaLabel: 'Screen', data: {key: 'screen'}, onchange: event => { output = event.target.value; render(); void showOutput(true); }}, list.map(screen => el('option', {value: screen.id, textContent: screen.label, selected: screen.id === output}))) : el('span', {textContent: list[0]?.label ?? 'No screens'}),
+    el('figure', {}, el('div', {className: 'picture'}, el('span', {textContent: 'No live picture'}), program),
+      el('figcaption', {}, list.length > 1 ? el('select', {ariaLabel: 'Screen', data: {key: 'screen'}, onchange: event => { event.target.blur(); output = event.target.value; render(); showOutput(); }}, list.map(screen => el('option', {value: screen.id, textContent: screen.label, selected: screen.id === output}))) : el('span', {textContent: list[0]?.label ?? 'No screens'}),
         el('span', {className: 'muted', textContent: list.find(screen => screen.id === output)?.active ? 'Screen on' : 'Screen off'}))),
     el('div', {className: 'step'}, step()),
     el('div', {className: 'step'}, button('Previous item', () => send({command: 'previousItem'})), button('Next item', () => send({command: 'nextItem'}))),
@@ -375,26 +402,19 @@ function renderLive() {
 }
 const active = () => ({slide: Boolean(S.currentSlide), media: Boolean(S.background?.id), videoInput: Boolean(S.liveVideoInputId), props: Boolean(S.livePropIds?.length), messages: Boolean(S.activeMessage), announcements: Boolean(S.announcements?.slide), music: Boolean(S.audio?.id)});
 const clearButtons = () => el('div', {className: 'buttons', role: 'group', ariaLabel: 'Clear layers'}, Object.entries(layers).map(([layer, name]) => button(`Clear ${name.toLowerCase()}`, () => send({command: 'clearLayer', layer}), {className: active()[layer] ? 'on' : ''})));
-let fetching = false, outputTimer, changedAt = 0;
-// A change shows at once and keeps its transition in view; after that the picture follows more slowly.
-async function showOutput(changed = false) {
-  if (changed) changedAt = Date.now();
-  if (fetching) return;
-  clearTimeout(outputTimer);
-  const node = $('output'), started = Date.now();
-  if (!document.hidden && connected && node?.offsetParent && output) {
-    fetching = true;
-    await new Promise(resolve => {
-      const next = new Image();
-      next.onload = () => { node.src = next.src; resolve(); };
-      next.onerror = () => { node.removeAttribute('src'); resolve(); };
-      next.src = `/api/v1/image/output?${new URLSearchParams({id: output, size: 960, t: started})}`;
-    });
-    fetching = false;
-  }
-  const moving = S?.background?.id && !S.background.paused && mediaItems().find(item => item.id === S.background.id)?.type === 'video';
-  outputTimer = setTimeout(showOutput, changedAt > started ? 0 : Date.now() - changedAt < 2000 ? 120 : moving ? 400 : 1000);
+const program = el('img', {id: 'output', alt: 'Live output', hidden: true});
+let retry;
+// One moving picture stays open while it is in view; taking the address away closes its connection.
+function showOutput() {
+  const visible = !document.hidden && connected && output && ['show', 'live'].includes(document.body.dataset.view) && $('live').offsetParent;
+  const source = visible ? `/api/v1/image/live?${new URLSearchParams({id: output, size: 960, v: load})}` : '';
+  if ((program.getAttribute('src') ?? '') === source) return;
+  clearTimeout(retry);
+  program.hidden = !source;
+  if (source) program.src = source; else program.removeAttribute('src');
 }
+program.onerror = () => { program.hidden = true; program.removeAttribute('src'); clearTimeout(retry); retry = setTimeout(showOutput, 2000); };
+addEventListener('resize', showOutput);
 
 // Timers
 const timers = () => S.timers?.filter(timer => S.timerRuns?.[timer.id]) ?? [];
@@ -529,8 +549,6 @@ function accept(status) {
   // A restarted Orbit counts its revisions from zero again.
   if (!connected) load = Date.now();
   status.workspaceRevision = `${load}-${status.workspaceRevision ?? 0}`;
-  const shows = entry => entry && JSON.stringify([entry.currentSlide, entry.background, entry.livePropIds, entry.activeMessage, entry.announcements, entry.stageMessage, entry.outputs, entry.liveVideoInputId, entry.timerRuns]);
-  const changed = shows(S) !== shows(status);
   S = status; clockOffset = status.serverTimeMs - Date.now(); connected = true;
   if (workspace !== status.workspacePath) { picked = null; for (const key of Object.keys(drafts)) delete drafts[key]; }
   // The slides follow the live presentation until someone looks at another one.
@@ -540,9 +558,9 @@ function accept(status) {
   $('dot').className = status.controlsError ? 'bad' : 'ok';
   $('connection').textContent = status.controlsError || (status.workspacePath ? S.currentSlide ? [`Slide ${S.presentation?.slideIndex ?? '–'} of ${S.presentation?.slideCount ?? '–'}`, progress()].filter(Boolean).join(' · ') : 'Connected' : 'No active workspace');
   render();
-  if (changed) void showOutput(true);
+  showOutput();
 }
-function lost(text) { connected = false; $('dot').className = 'bad'; $('connection').textContent = text; }
+function lost(text) { connected = false; $('dot').className = 'bad'; $('connection').textContent = text; showOutput(); }
 let events, polling = false;
 function listen() {
   events?.close();
@@ -560,7 +578,7 @@ async function poll() {
   }
   polling = false; listen();
 }
-document.addEventListener('visibilitychange', () => { if (!document.hidden) void showOutput(true);
+document.addEventListener('visibilitychange', () => { showOutput();
   if (!document.hidden && !polling && events.readyState === EventSource.CLOSED) listen(); });
 if (store('thumb')) document.documentElement.style.setProperty('--thumb', `${store('thumb')}px`);
 open(views[store('view')] ? store('view') : 'show');
