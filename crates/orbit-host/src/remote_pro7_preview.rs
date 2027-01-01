@@ -6,6 +6,7 @@ pub(super) fn render(
     cue: &Value,
     summary: &Value,
     quality: u32,
+    transparent: bool,
 ) -> Result<crate::native_compositor::NativeFrame, String> {
     let source = document
         .presentation(&cue["presentationId"])
@@ -49,13 +50,16 @@ pub(super) fn render(
     }
     let theme = crate::authoring::slide_theme_ref(document, slide);
     let (width, height) = size(slide, theme, quality)?;
-    let scene = crate::Host::cue_preview_scene(
+    let mut scene = crate::Host::cue_preview_scene(
         document,
         general,
         &item,
         slide,
         super::data::text(cue, "playlistId"),
     )?;
+    if transparent {
+        scene["backgroundCss"] = "transparent".into();
+    }
     crate::native_compositor::render_scene_still(&scene, width, height)
 }
 

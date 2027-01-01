@@ -199,6 +199,7 @@ mod rss_output;
 mod scene;
 mod settings;
 mod shared_background;
+pub mod slide_badges;
 mod slide_composition;
 mod test_pattern;
 mod ticker_commands;

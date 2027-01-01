@@ -9,7 +9,6 @@ pub(crate) mod quick_edit;
 use quick_edit::SlideEditor;
 mod slide_menu;
 mod view_options;
-pub(super) use slide_menu::connected_media;
 pub(crate) use slide_menu::edit_slides;
 pub use slide_menu::SlideMenuRequest;
 pub(crate) use slide_menu::{slide_menus, SlideShortcut};
@@ -1809,10 +1808,12 @@ impl CueView {
             .unwrap_or_default()
             .to_string();
         let timer = timer_badge(&cue, cx);
-        let media_layers =
-            slide_menu::connected_visual_layers(&self.runtime.content.read(cx).workspace, &cue);
+        let media_layers = orbit_host::slide_badges::connected_visual_layers(
+            &self.runtime.content.read(cx).workspace,
+            &cue,
+        );
         let media_missing =
-            slide_menu::missing_media(&self.runtime.content.read(cx).workspace, &cue);
+            orbit_host::slide_badges::missing_media(&self.runtime.content.read(cx).workspace, &cue);
         let badge = cue_badge(index, t);
         let label = if first_in_group { label } else { String::new() };
         let mut footer =

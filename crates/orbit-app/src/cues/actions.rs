@@ -17,7 +17,7 @@ pub fn error(runtime: &Runtime, cx: &mut App, error: String) {
 pub(super) fn prepare_cue_media(runtime: &Runtime, cue: &Value, cx: &mut App) {
     let workspace = &runtime.content.read(cx).workspace;
     let mut candidate = Vec::new();
-    for (asset, action) in super::view::connected_media(workspace, cue) {
+    for (asset, action) in orbit_host::slide_badges::connected_media(workspace, cue) {
         if asset["missing"] == true
             || action.is_some_and(|action| action["enabled"] == false)
             || !matches!(asset["type"].as_str(), Some("image" | "video"))

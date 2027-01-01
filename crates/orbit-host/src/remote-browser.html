@@ -79,13 +79,29 @@ body[data-view=show] #media,body[data-view=show] #controls,body[data-view=live] 
 .cue.live .caption{background:var(--live)!important;color:var(--on-live)!important}
 .picture{position:relative;display:block;width:100%;aspect-ratio:16/9;overflow:hidden;background:var(--matte);color:#f2f2f2}
 .picture span{position:absolute;inset:0;padding:6px;overflow:hidden;font-size:12px;text-align:center;white-space:pre-line}
-.picture img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:var(--matte)}
-.caption{display:flex;gap:6px;width:100%;padding:3px 8px;font-size:12px;background:var(--soft)}
+.picture img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:repeating-conic-gradient(#000 0 25%,#383838 0 50%) 0 0/16px 16px}
+.picture img[src*="/stageLayouts?"],#output{background:var(--matte)}
+.badges{position:absolute;top:4px;left:4px;display:flex;align-items:center;gap:3px;color:#fff;font-size:12px;font-weight:700;line-height:18px}
+.badges>*{min-width:18px;height:18px;padding:0 4px;border-radius:4px;background:#050607;text-align:center}
+.badges .shortcut{background:#f7a600;color:#050607;font-weight:800}
+.badges .missing{color:#f7a600}
+.icon{display:inline-block;flex:none;width:16px;height:16px;background:currentColor;mask:var(--icon) center/contain no-repeat;-webkit-mask:var(--icon) center/contain no-repeat;vertical-align:top}
+.badges .icon{margin:1px 0}
+.i-next{--icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12h14M13 6l6 6-6 6'/%3E%3C/svg%3E")}
+.i-first{--icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 12h11M3 12l5 5M3 12l5-5M17 9l2-2v10'/%3E%3C/svg%3E")}
+.i-random{--icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 14l4 4-4 4M18 2l4 4-4 4M2 18h2.5a6 6 0 0 0 5-3l5-6a6 6 0 0 1 5-3H22M2 6h2.5a6 6 0 0 1 5 3l5 6a6 6 0 0 0 5 3H22'/%3E%3C/svg%3E")}
+.i-transition{--icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 4v16M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM12 13l7.5-7.5M12 18l8-8M15 20l5-5M12 8l4-4'/%3E%3C/svg%3E")}
+.i-video{--icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M15 10l6-3v10l-6-3zM3 8a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z'/%3E%3C/svg%3E")}
+.i-background{--icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath fill='%23000' d='M2 2h12v5H7v7H2z'/%3E%3Cpath d='M10 10h11v11H10zM11 20l4-5 2 2 1.5-2 2 3'/%3E%3C/svg%3E")}
+.i-foreground{--icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath fill='%23000' d='M22 22H10v-5h7v-7h5z'/%3E%3Cpath d='M3 3h11v11H3zM4 13l4-5 2 2 1.5-2 2 3'/%3E%3C/svg%3E")}
+.caption .ellipsis{flex:1}
+.caption{display:flex;align-items:center;gap:6px;width:100%;padding:3px 8px;font-size:12px;background:var(--soft)}
 .textlist{display:block}
 .textlist .grid{grid-template-columns:minmax(0,1fr);gap:4px}
 .textlist .cue{flex-direction:row}
 .textlist .picture{display:none}
 .textlist .caption{width:120px;flex:none}
+.textlist .badges{position:static;align-self:center;margin-left:8px}
 .cue .picture,.cue .caption{border-radius:2px}
 .dots{position:absolute;inset:auto 0 -7px;display:flex;flex-wrap:wrap;justify-content:center;gap:3px}
 .dots i{width:11px;height:11px;border:1px solid var(--dot-line);border-radius:50%;background:var(--border)}
@@ -105,7 +121,7 @@ body[data-view=show] #media,body[data-view=show] #controls,body[data-view=live] 
 #now .picture{max-height:50vh}
 body[data-view=show] #now .pair{display:none}
 @media (min-width:1101px){body[data-view=show] header #clear-all,body[data-view=live] header #clear-all{display:none}}
-@media (max-width:1100px){#now>.danger{display:none}}
+@media (max-width:1100px){#now>.clear-all{display:none}}
 body[data-view=live] .items{display:none}
 body[data-view=live] main{grid-template-columns:minmax(0,1fr)}
 body[data-view=live] #live{border:0;grid-template-columns:minmax(0,2fr) minmax(280px,1fr);padding:16px;gap:16px;align-items:start}
@@ -128,6 +144,8 @@ body[data-view=live] #live .big{font-size:20px}
 .item:last-child{padding:0;border:0}
 .buttons{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:6px}
 .buttons button{min-height:40px}
+.layers{display:grid;gap:4px}
+.layers button{min-height:36px}
 .clock{font-size:22px;font-weight:600}
 .clock.over{color:var(--danger)}
 .fields{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px}
@@ -162,7 +180,7 @@ body[data-view=live] #live{grid-template-columns:minmax(0,1fr);padding:10px}
 <span id="dot" role="img" aria-label="Connection"></span>
 <div class="grow"><h1 id="title" class="ellipsis" style="font-size:14px">Presenter Orbit</h1><div id="connection" class="muted ellipsis" role="status" style="font-size:12px">Connecting…</div></div>
 <nav id="nav" aria-label="Views"></nav>
-<button id="clear-all" class="danger">Clear all</button>
+<button id="clear-all">Clear all</button>
 </header>
 <main>
 <section id="browser" aria-label="Library and playlists"><div id="lists" class="list"></div><div class="tools"><input id="filter" type="search" placeholder="Search" aria-label="Search presentations"></div><div id="list" class="list"></div></section>
@@ -177,7 +195,8 @@ body[data-view=live] #live{grid-template-columns:minmax(0,1fr);padding:10px}
 const $ = id => document.getElementById(id);
 let load = Date.now();
 const drafts = {}, built = {}, macros = [];
-const layers = {slide: 'Slide', media: 'Media', videoInput: 'Video input', props: 'Props', messages: 'Messages', announcements: 'Announcements', music: 'Audio'};
+// From the front to the back, as Orbit stacks them.
+const layers = {music: 'Audio', messages: 'Messages', props: 'Props', announcements: 'Announcements', slide: 'Slide', media: 'Media', videoInput: 'Video input'};
 const store = (key, value) => { try { if (value === undefined) return localStorage.getItem(`orbit-${key}`); localStorage.setItem(`orbit-${key}`, value); } catch { return null; } };
 let S = null, connected = false, clockOffset = 0, clocks = {}, dragging = null, output = null, toastTimer;
 let chosen = null, picked = null, layout = store('layout') || 'grid';
@@ -194,6 +213,7 @@ function el(tag, props = {}, ...children) {
   node.append(...children.flat().filter(child => child !== null && child !== undefined && child !== false));
   return node;
 }
+const icon = (name, title = '') => el('i', {className: `icon i-${name}`, title});
 const button = (textContent, onclick, props = {}) => el('button', {type: 'button', textContent, onclick, ...props});
 // Keeps what someone typed, the focus and the scroll position when a status update rebuilds a part of the page.
 function field(key, value, props = {}) {
@@ -394,23 +414,39 @@ function renderSlides() {
     el('div', {className: 'segments'}, [['grid', 'Grid'], ['list', 'Text']].map(([id, name]) => button(name, () => { layout = id; store('layout', id); render(); }, {ariaPressed: String(layout === id), data: {key: id}}))),
   ]);
   $('cues').className = layout === 'list' ? 'textlist' : '';
-  const source = now && details(now.presentation), styles = new Map();
+  const source = now && details(now.presentation), styles = new Map(), badges = new Map();
   const builds = new Map(source?.slides?.map(slide => [slide.id, slide.builds])), sizes = new Map(source?.slides?.map(slide => [slide.id, slide.size]));
   for (const slide of source?.slides ?? []) {
     const setting = source.groupSettings?.find(entry => entry.id === slide.groupId || (slide.groupName && entry.name === slide.groupName));
     styles.set(slide.id, [slide.groupName || setting?.name || '', slide.groupColor || setting?.color || '']);
+    badges.set(slide.id, {...slide.badges, group: source.groupSettings?.find(entry => entry.id === slide.groupSourceId)?.key});
   }
-  pane('cues', [S.workspaceRevision, now?.cue, now?.slides, [...styles.values()], [...builds.values()], [...sizes.values()]], () => {
+  // A key takes the first enabled slide that has it itself, or else the first one of a group with that key.
+  const letter = key => (key ?? '').trim().slice(0, 1).toUpperCase();
+  const shortcut = slide => {
+    const key = letter(badges.get(slide.id)?.shortcut || badges.get(slide.id)?.group), has = name => now.slides.find(other => !other.disabled && letter(badges.get(other.id)?.[name]) === key);
+    return key && (has('shortcut') ?? has('group')) === slide ? key : '';
+  };
+  pane('cues', [S.workspaceRevision, now?.cue, now?.slides, [...styles.values()], [...builds.values()], [...sizes.values()], [...badges.values()]], () => {
     if (!now) return el('p', {className: 'empty', textContent: 'Choose a presentation'});
     return el('div', {className: 'grid'}, now.slides.map(slide => {
+      const badge = badges.get(slide.id) ?? {}, key = shortcut(slide);
       const [group, color] = styles.get(slide.id) ?? ['', ''], dark = /^#[0-9a-f]{6}$/i.test(color) && [1, 3, 5].reduce((sum, at, index) => sum + parseInt(color.slice(at, at + 2), 16) * [.299, .587, .114][index], 0) < 150;
-      const caption = el('span', {className: 'caption'}, el('b', {textContent: slide.index}), el('span', {className: 'ellipsis', textContent: [group, slide.title].filter(Boolean).join(' · ')}));
+      const caption = el('span', {className: 'caption'}, el('b', {textContent: slide.index}), el('span', {className: 'ellipsis', textContent: [group, slide.title].filter(Boolean).join(' · ')}), badge.transition ? icon('transition', 'Transition') : null, badge.completion && !(badge.timerSeconds && badge.completion !== 'random') ? icon(badge.completion, `Goes to ${badge.completion === 'random' ? 'a random' : `the ${badge.completion}`} slide`) : null);
       if (/^#[0-9a-f]{6}$/i.test(color)) { caption.style.background = color; caption.style.color = dark ? '#fff' : '#050607'; }
       const preview = frame(picture('slide', {presentation: now.presentation, slide: slide.id}, 480), slide.text ?? '', sizes.get(slide.id));
+      const marks = [
+        badge.mediaMissing ? el('span', {className: 'missing', textContent: 'Media missing'}) : null,
+        key ? el('span', {className: 'shortcut', title: 'Shortcut in Orbit', textContent: key}) : null,
+        badge.timerSeconds ? el('span', {title: `Goes to the ${badge.completion ?? 'next'} slide after ${badge.timerSeconds} seconds`}, Number.isInteger(badge.timerSeconds) ? badge.timerSeconds.toFixed(1) : String(badge.timerSeconds), badge.completion === 'first' ? icon('first') : null) : null,
+        badge.backgroundMedia ? el('span', {}, icon('background', 'Background media')) : null,
+        badge.foregroundMedia ? el('span', {}, icon('foreground', 'Foreground media')) : null,
+        badge.videoInput ? el('span', {}, icon('video', 'Video input')) : null,
+      ].filter(Boolean);
       const dots = builds.get(slide.id) ? el('div', {className: 'dots', title: `${builds.get(slide.id)} builds`}, Array.from({length: builds.get(slide.id)}, () => el('i'))) : null;
       return el('button', {type: 'button', className: 'cue', disabled: slide.disabled, ariaLabel: `${slide.index}. ${group || slide.title || ''} ${slide.text ?? ''}`, data: {slide: slide.id, instance: slide.cueInstanceId ?? '', key: `${slide.id}/${slide.cueInstanceId ?? ''}`},
         onclick: () => send({...now.cue, slideId: slide.id, cueInstanceId: slide.cueInstanceId ?? null, advanceBuilds: true})},
-      preview, caption, el('span', {className: 'words', textContent: slide.text ?? ''}), dots);
+      preview, caption, marks.length ? el('div', {className: 'badges'}, marks) : null, el('span', {className: 'words', textContent: slide.text ?? ''}), dots);
     }));
   });
   const live = now && S.presentation?.id === now.presentation && (S.presentation.playlistEntryId ?? null) === now.entry ? S.currentSlide : null;
@@ -445,13 +481,13 @@ function renderLive() {
       S.currentSlide?.notes ? el('p', {className: 'notes', textContent: S.currentSlide.notes}) : null,
       el('div', {className: 'pair'}, show('Current', S.currentSlide), show('Next', S.nextSlide, S.nextSlide && {type: 'button', ariaLabel: 'Show the next slide', onclick: () => send({command: 'cue', presentationId: live.id, playlistEntryId: live.playlistEntryId ?? null, slideId: S.nextSlide.id, cueInstanceId: S.nextSlide.cueInstanceId ?? null})})),
       timers().length ? el('div', {}, timers().map(timer => el('div', {className: 'row'}, el('span', {className: 'grow ellipsis', textContent: timer.name}), el('b', {className: 'time', data: {timer: timer.id}})))) : null,
-      button('Clear all', () => send({command: 'clearAll'}), {className: 'danger'}),
+      button('Clear all', () => send({command: 'clearAll'}), {className: `clear-all${Object.values(active()).some(Boolean) ? ' danger' : ''}`}),
       clearButtons(),
     ];
   });
 }
 const active = () => ({slide: Boolean(S.currentSlide), media: Boolean(S.background?.id), videoInput: Boolean(S.liveVideoInputId), props: Boolean(S.livePropIds?.length), messages: Boolean(S.activeMessage), announcements: Boolean(S.announcements?.slide), music: Boolean(S.audio?.id)});
-const clearButtons = () => el('div', {className: 'buttons', role: 'group', ariaLabel: 'Clear layers'}, Object.entries(layers).map(([layer, name]) => button(`Clear ${name.toLowerCase()}`, () => send({command: 'clearLayer', layer}), {className: active()[layer] ? 'on' : ''})));
+const clearButtons = () => el('div', {className: 'layers', role: 'group', ariaLabel: 'Clear layers'}, Object.entries(layers).map(([layer, name]) => button(`Clear ${name.toLowerCase()}`, () => send({command: 'clearLayer', layer}), {className: active()[layer] ? 'danger' : '', disabled: !active()[layer]})));
 const program = el('img', {id: 'output', alt: 'Live output', hidden: true});
 let retry;
 // One moving picture stays open while it is in view; taking the address away closes its connection.
@@ -588,6 +624,7 @@ function render() {
   if (!S) return;
   const view = document.body.dataset.view;
   $('title').textContent = S.presentation?.title || 'Nothing is live';
+  $('clear-all').className = Object.values(active()).some(Boolean) ? 'danger' : '';
   if (view === 'show') { renderList(); renderSlides(); }
   if (view === 'show' || view === 'live') renderLive();
   if (view === 'media') renderMedia();

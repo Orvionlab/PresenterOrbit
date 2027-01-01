@@ -1,5 +1,6 @@
 use super::*;
 use crate::automation::action_palette;
+use orbit_host::slide_badges::{connected_media, media_assets, media_behavior};
 
 pub enum SlideMenuRequest {
     Actions {
@@ -293,97 +294,6 @@ impl SlideMedia {
             self.remove(slide);
         }
     }
-}
-
-fn media_assets(workspace: &impl orbit_host::WorkspaceRead) -> impl Iterator<Item = &Value> {
-    workspace["media"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|asset| matches!(asset["type"].as_str(), Some("image" | "video" | "audio")))
-}
-
-pub(in crate::cues) fn connected_media<'a>(
-    workspace: &'a impl orbit_host::WorkspaceRead,
-    slide: &'a Value,
-) -> impl Iterator<Item = (&'a Value, Option<&'a Value>)> {
-    let attached = slide["mediaBackgroundId"].as_str().map(|id| (id, None));
-    let actions = slide["actions"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|action| action["type"] == "media")
-        .filter_map(|action| Some((action["targetId"].as_str()?, Some(action))));
-    attached
-        .into_iter()
-        .chain(actions)
-        .filter_map(|(id, action)| {
-            let asset =
-                media_assets(workspace).find(|asset| orbit_host::media_matches_id(asset, id))?;
-            Some((asset, action))
-        })
-}
-
-/// Whether the slide refers to media that was deleted or whose file is missing.
-pub(super) fn missing_media(workspace: &impl orbit_host::WorkspaceRead, slide: &Value) -> bool {
-    let attached = slide["mediaBackgroundId"].as_str();
-    let actions = slide["actions"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|action| action["type"] == "media" && action["enabled"] != false)
-        .filter_map(|action| action["targetId"].as_str());
-    attached
-        .into_iter()
-        .chain(actions)
-        .filter(|id| !id.is_empty())
-        .any(|id| {
-            media_assets(workspace)
-                .find(|asset| orbit_host::media_matches_id(asset, id))
-                .is_none_or(|asset| asset["missing"] == true)
-        })
-}
-
-fn media_behavior<'a>(
-    slide: &'a Value,
-    asset: &'a Value,
-    is_action: bool,
-    action_behavior: Option<&'a Value>,
-) -> &'a str {
-    let value = if is_action {
-        action_behavior.and_then(Value::as_str)
-    } else if slide["mediaBackgroundOnly"] == true {
-        Some("background")
-    } else {
-        slide["mediaBackgroundBehavior"].as_str()
-    };
-    value
-        .or(asset["backgroundBehavior"].as_str())
-        .unwrap_or("foreground")
-}
-
-pub(super) fn connected_visual_layers(
-    workspace: &impl orbit_host::WorkspaceRead,
-    slide: &Value,
-) -> [bool; 3] {
-    let mut layers = [false; 3];
-    layers[2] = slide["actions"].as_array().is_some_and(|actions| {
-        actions
-            .iter()
-            .any(|action| action["type"] == "video-input" && action["enabled"] != false)
-    });
-    for (asset, action) in
-        connected_media(workspace, slide).filter(|(asset, _)| asset["type"] != "audio")
-    {
-        let behavior = media_behavior(
-            slide,
-            asset,
-            action.is_some(),
-            action.map(|action| &action["details"]["backgroundBehavior"]),
-        );
-        layers[usize::from(behavior == "foreground")] = true;
-    }
-    layers
 }
 
 pub(crate) fn edit_slides(

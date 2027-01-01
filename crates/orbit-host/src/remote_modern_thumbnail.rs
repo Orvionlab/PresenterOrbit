@@ -24,6 +24,8 @@ pub(crate) struct ThumbnailResponse {
 pub(crate) enum ThumbnailType {
     Jpeg,
     Png,
+    /// PNG for a picture with transparency, JPEG for any other.
+    Transparent,
 }
 
 type ThumbnailKey = ([u8; 32], u32, ThumbnailType);
@@ -190,7 +192,14 @@ pub(in super::super) fn slide_image(
         kind,
     );
     cached_thumbnail(THUMBNAILS.get_or_init(Default::default), key, || {
-        let frame = super::super::preview::render(document, general, cue, summary, quality)?;
+        let frame = super::super::preview::render(
+            document,
+            general,
+            cue,
+            summary,
+            quality,
+            kind == ThumbnailType::Transparent,
+        )?;
         frame_image(frame, quality, kind)
     })
 }
@@ -277,7 +286,7 @@ pub(in super::super::super) fn browser_image(
                 &resolved.cue,
                 slide,
                 size,
-                ThumbnailType::Jpeg,
+                ThumbnailType::Transparent,
             )
         }
         "media" | "props" | "stageLayouts" => {
@@ -292,12 +301,12 @@ pub(in super::super::super) fn browser_image(
                 Sha256::digest(serde_json::to_vec(&source).map_err(|error| error.to_string())?)
                     .into(),
                 size,
-                ThumbnailType::Jpeg,
+                ThumbnailType::Transparent,
             );
             cached_thumbnail(THUMBNAILS.get_or_init(Default::default), key, || {
                 let decoded = image::load_from_memory(&backend.asset_image(kind, id)?)
                     .map_err(|_| "The native asset preview is invalid.")?;
-                encode_thumbnail(decoded, size, ThumbnailType::Jpeg)
+                encode_thumbnail(decoded, size, ThumbnailType::Transparent)
             })
         }
         _ => Err("This kind of image is unavailable.".into()),
@@ -524,14 +533,21 @@ fn encode_thumbnail(
         )
     };
     let mut body = Vec::new();
-    let content_type = match thumbnail_type {
-        ThumbnailType::Jpeg => {
+    let png = match thumbnail_type {
+        ThumbnailType::Jpeg => false,
+        ThumbnailType::Png => true,
+        ThumbnailType::Transparent => {
+            resized.color().has_alpha() && resized.to_rgba8().pixels().any(|pixel| pixel[3] < 255)
+        }
+    };
+    let content_type = match png {
+        false => {
             image::codecs::jpeg::JpegEncoder::new_with_quality(&mut body, 85)
                 .encode_image(&resized.to_rgb8())
                 .map_err(|_| "The thumbnail could not be encoded as JPEG.")?;
             "image/jpeg"
         }
-        ThumbnailType::Png => {
+        true => {
             resized
                 .write_to(&mut Cursor::new(&mut body), ImageFormat::Png)
                 .map_err(|_| "The thumbnail could not be encoded as PNG.")?;

@@ -222,7 +222,8 @@ fn modern_presentation_source(
                 "notes": slide.get("notes"),
                 "size": { "width": width, "height": height },
                 "text": slide.get("content"),
-                "builds": crate::slide_build_steps(slide, None).len()
+                "builds": crate::slide_build_steps(slide, None).len(),
+                "badges": crate::slide_badges::slide_badges(workspace, slide)
             })
         })
         .collect::<Vec<_>>();
@@ -252,7 +253,8 @@ fn modern_presentation_source(
             serde_json::json!({
                 "id": id,
                 "name": setting.get("name"),
-                "color": setting.get("color")
+                "color": setting.get("color"),
+                "key": setting.get("key")
             })
         })
         .collect::<Vec<_>>();

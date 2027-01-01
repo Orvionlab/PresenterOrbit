@@ -42,13 +42,7 @@ pub fn completion_mode(slide: &Value) -> String {
     }
 }
 
-pub(crate) fn timer_seconds(slide: &Value) -> Option<f64> {
-    if !slide["completionAction"].as_str()?.ends_with("AFTER_TIME") {
-        return None;
-    }
-    let seconds = slide["completionTimeSeconds"].as_f64()?;
-    (seconds > 0.).then_some(seconds)
-}
+pub(crate) use orbit_host::slide_badges::timer_seconds;
 
 pub(crate) fn duration_text(seconds: f64) -> String {
     if seconds.fract() == 0. {
