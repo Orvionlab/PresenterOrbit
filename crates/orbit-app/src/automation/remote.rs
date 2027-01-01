@@ -13,7 +13,10 @@ fn report(runtime: &Runtime, request: &Value, result: Result<(), String>, cx: &m
     }
     let status = match (&result, request["command"].as_str()) {
         (Err(_), _) => "error",
-        (Ok(()), Some("audienceLook")) => "applied",
+        (
+            Ok(()),
+            Some("audienceLook" | "stageLayout" | "timerDefinition" | "messageDefinition"),
+        ) => "applied",
         (Ok(()), _) if request["completion"] == true => "completed",
         (Ok(()), _) => "dispatched",
     };
