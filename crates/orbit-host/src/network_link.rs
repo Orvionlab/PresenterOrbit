@@ -1073,10 +1073,13 @@ pub fn receive_and_apply(app: &Host, body: &[u8]) -> Result<Value, String> {
         .get("command")
         .and_then(Value::as_str)
         .ok_or("Network Link cue command is invalid.")?;
-    let applied = if matches!(
-        command,
-        "macro" | "message" | "prop" | "stageLayout" | "timerDefinition" | "messageDefinition"
-    ) {
+    let announcement = crate::WorkspaceRead::presentation(&workspace, &payload["presentationId"])
+        .is_some_and(|item| item["destination"] == "announcements");
+    let applied = if announcement
+        || matches!(
+            command,
+            "macro" | "message" | "prop" | "stageLayout" | "timerDefinition" | "messageDefinition"
+        ) {
         state
             .remote_status
             .dispatch_network_link_command(app, &payload)

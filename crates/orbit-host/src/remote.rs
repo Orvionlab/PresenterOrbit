@@ -363,6 +363,8 @@ impl RemoteStatusHandle {
                         | "stageLayout"
                         | "timerDefinition"
                         | "messageDefinition"
+                        | "libraryCue"
+                        | "playlistCue"
                 )
             })
             .ok_or("Unsupported Network Link renderer command.")?;

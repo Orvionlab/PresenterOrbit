@@ -24,7 +24,7 @@ Positions are zero-based stored workspace slots internally, not local IDs or bro
 - **Props and macros:** raw collection position. The receiver runs its own corresponding prop/macro. Macro child actions execute locally without publishing a second set of network commands.
 - **Stage layouts:** raw layout position and the corresponding stage-output slot. Stage-output slots use sorted stage output keys on each computer; the receiver resolves its own key.
 
-Missing targets and mismatching token structures are errors, rather than a search for a similarly named item. The sender and receiver may have different workspace paths, local IDs and presentation content. Manual clicks, controls and edits are linked. Automatic Go To Next advancement and timeline chase are not broadcast.
+Missing targets and mismatching token structures are errors, rather than a search for a similarly named item. The sender and receiver may have different workspace paths, local IDs and presentation content. Manual clicks, controls and edits are linked. Showing a slide of a presentation with the announcements destination is linked too; each receiver plays it on the layer of its own corresponding presentation. The controls of a running announcement, automatic Go To Next advancement and timeline chase are not broadcast.
 
 ## Delivery
 
