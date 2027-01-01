@@ -136,19 +136,60 @@ pub(crate) fn share_action(app: &Host, workspace: &str, action: &Value) -> Resul
     Ok(())
 }
 
-/// Repeats a clear of the web remote or the HTTP API on the linked computers.
-pub(crate) fn share_clear(app: &Host, layer: &str) -> Result<(), String> {
-    let path = app
-        .state::<AppState>()
+/// Repeats a command of the web remote or the HTTP API on the linked computers. `patch` is what a native command
+/// changed.
+pub(crate) fn share_command(app: &Host, payload: &Value, patch: &Value) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    if !can_send(state)? {
+        return Ok(());
+    }
+    let path = state
         .active_workspace
         .lock()
         .map_err(|_| "Workspace state is unavailable.")?
         .clone()
         .ok_or("An active workspace is required.")?;
-    let path = path
+    let path = json!(path
         .to_str()
-        .ok_or("Workspace path must be valid Unicode for Network Link.")?;
-    share_action(app, path, &json!({"type":"clear","targetLayer":layer}))
+        .ok_or("Workspace path must be valid Unicode for Network Link.")?);
+    let workspace = read(state, &path)?;
+    let (id, operation) = (&payload["id"], payload["action"].as_str());
+    let action = match (payload["command"].as_str(), operation) {
+        (Some("macro"), _) => json!({"type":"macro","targetId":id}),
+        (Some("clearAll"), _) => json!({"type":"clear","targetLayer":"all"}),
+        (Some("clearLayer"), _) => json!({"type":"clear","targetLayer":payload["layer"]}),
+        (Some("clearGroup"), _) => json!({"type":"clear-group","targetId":id}),
+        (Some("message"), Some("clear")) => json!({"type":"clear","targetLayer":"messages"}),
+        (Some("message"), _) => json!({
+            "type":"message","targetId":id,"details":{"tokenValues":payload["tokenValues"]},
+        }),
+        (Some("timer"), _) => json!({
+            "type":"timer","targetId":id,"value":operation,
+            "details":{"incrementSeconds":payload["seconds"]},
+        }),
+        (Some("prop"), _) => {
+            // A remote prop joins the live ones and follows its own auto-clear time.
+            let seconds = workspace["props"]
+                .as_array()
+                .and_then(|props| props.iter().find(|prop| prop["id"] == *id))
+                .map_or(&Value::Null, |prop| &prop["autoClearSeconds"]);
+            json!({
+                "type":"prop","targetId":id,"value":operation,
+                "details":{"autoClearEnabled":seconds.is_number(),"autoClearSeconds":seconds},
+            })
+        }
+        (Some("media"), Some("trigger" | "play" | "pause" | "stop")) => {
+            json!({"type":"media","targetId":id,"value":operation})
+        }
+        (Some("media"), Some("previous" | "next")) => json!({
+            "type":"media","targetId":patch["audioId"],"libraryId":payload["playlistId"],"value":"trigger",
+        }),
+        _ => return Ok(()),
+    };
+    if let Some(cue) = crate::network_link_cue::action(&workspace, &action)? {
+        run(app, state, "sendNetworkLinkCue", &[path, cue])?;
+    }
+    Ok(())
 }
 
 fn can_send(state: &AppState) -> Result<bool, String> {

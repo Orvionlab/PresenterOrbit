@@ -104,7 +104,12 @@ pub(crate) fn action(
             }
             ("group", None)
         }
-        "timer" => (action["value"].as_str().unwrap_or("start"), None),
+        "timer" => {
+            let operation = action["value"].as_str().unwrap_or("start");
+            let values = (operation == "increment")
+                .then(|| json!({"incrementSeconds": details["incrementSeconds"]}));
+            (operation, values)
+        }
         "prop" => (
             action["value"].as_str().unwrap_or("show"),
             Some(json!({
@@ -119,7 +124,10 @@ pub(crate) fn action(
                 .enumerate()
                 .filter(|(_, token)| token["type"] == "text")
                 .filter_map(|(position, token)| {
-                    let value = &details["tokenValues"][token["name"].as_str()?];
+                    let name = token["name"].as_str()?;
+                    let value = Some(&details["tokenValues"][name])
+                        .filter(|value| value.is_string())
+                        .unwrap_or(&target["tokenValues"][name]);
                     value
                         .is_string()
                         .then(|| (position.to_string(), value.clone()))

@@ -1651,7 +1651,7 @@ fn execute_command(
             REQUEST_SEQUENCE.fetch_add(1, Ordering::Relaxed)
         );
         payload["requestId"] = json!(request_id);
-        let result = json!({"ok":true,"status":"queued","requestId":request_id,"workspacePath":payload["workspacePath"],"command":payload["command"],"id":payload["id"],"acceptedAtMs":Utc::now().timestamp_millis()});
+        let mut result = json!({"ok":true,"status":"queued","requestId":request_id,"workspacePath":payload["workspacePath"],"command":payload["command"],"id":payload["id"],"acceptedAtMs":Utc::now().timestamp_millis()});
         if let Ok(mut shared) = shared.lock() {
             if shared.commands.len() >= MAX_COMMAND_RESULTS {
                 shared.commands.pop_front();
@@ -1663,11 +1663,17 @@ fn execute_command(
                 json!({"ok":false,"error":"Remote state is unavailable."}),
             );
         }
-        return if let Err(error) = app.emit_to("main", "remote-command", payload) {
+        return if let Err(error) = app.emit_to("main", "remote-command", payload.clone()) {
             let report = json!({"requestId":request_id,"workspacePath":result["workspacePath"],"status":"error","error":error.to_string()});
             let _ = state.remote_status.report(&report);
             (Unavailable, report)
         } else {
+            drop(workspace_io);
+            if let Err(error) =
+                crate::network_link_commands::share_command(app, &payload, &Value::Null)
+            {
+                result["linkError"] = json!(error);
+            }
             (Queued, result)
         };
     }
@@ -1685,9 +1691,10 @@ fn execute_command(
                         result["linkError"] = json!(error);
                     }
                 }
-                if result["ok"] == true && matches!(command, "clearAll" | "clearLayer") {
-                    let layer = payload["layer"].as_str().unwrap_or("all");
-                    if let Err(error) = crate::network_link_commands::share_clear(app, layer) {
+                if result["ok"] == true {
+                    if let Err(error) =
+                        crate::network_link_commands::share_command(app, &payload, &result["patch"])
+                    {
                         result["linkError"] = json!(error);
                     }
                 }
