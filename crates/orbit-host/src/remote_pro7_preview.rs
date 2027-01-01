@@ -1,4 +1,4 @@
-use serde_json::{json, Value};
+use serde_json::Value;
 
 pub(super) fn render(
     document: &impl crate::WorkspaceRead,
@@ -24,9 +24,7 @@ pub(super) fn render(
                 })
             })
             .ok_or("The preview playlist occurrence is unavailable.")?;
-        if let Some(id) = entry["arrangementId"].as_str() {
-            item["selectedArrangementId"] = json!(id);
-        }
+        item = crate::remote_cues::playlist_entry_item(source, entry);
     }
     let slides = crate::output_arrangement::resolve_live_arrangement_slides(
         &item,

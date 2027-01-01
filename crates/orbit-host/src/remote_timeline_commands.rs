@@ -246,6 +246,7 @@ pub(crate) fn mutate(
                 .get("liveItem")
                 .and_then(|item| item.get("selectedArrangementId"))
                 .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
                 == arrangement_id
     });
     if same_target
@@ -473,13 +474,7 @@ fn validate_target_context(
         if entries.next().is_some() {
             return Err("Playlist occurrence identity is ambiguous.".into());
         }
-        let item = unique_item(workspace, item_id)?;
-        let entry_arrangement = entry
-            .get("arrangementId")
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
-            .or_else(|| item.get("selectedArrangementId").and_then(Value::as_str));
-        if entry_arrangement != arrangement_id {
+        if crate::remote_cues::entry_arrangement_id(entry) != arrangement_id {
             return Err(
                 "The playlist arrangement changed before the timeline command was applied.".into(),
             );
@@ -525,6 +520,8 @@ fn select_timeline_start(
     let mut selected_item = item.clone();
     if let Some(arrangement_id) = arrangement_id {
         selected_item["selectedArrangementId"] = json!(arrangement_id);
+    } else if playlist_id.is_some() {
+        selected_item["selectedArrangementId"] = json!("");
     }
     let slides = crate::output_arrangement::resolve_live_arrangement_slides(
         &selected_item,

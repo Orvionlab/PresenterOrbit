@@ -411,7 +411,10 @@ fn active_presentation(status: &Value) -> Result<Value, String> {
             .as_str()
             .ok_or("Presentation UUID is required.")?,
     )?;
-    if let Some(arrangement) = status["presentation"]["arrangementId"].as_str() {
+    if let Some(arrangement) = status["presentation"]["arrangementId"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+    {
         response["presentation"]["current_arrangement"] =
             catalog::identity(arrangement, "", 0)["uuid"].clone();
     }

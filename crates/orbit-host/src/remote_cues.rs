@@ -72,13 +72,16 @@ fn arrangement_item(item: &Value, arrangement_id: Option<&str>) -> Result<Value,
     Ok(item)
 }
 
-// Like the renderer, a persisted entry whose arrangement no longer exists plays the master order.
-fn playlist_entry_item(item: &Value, arrangement_id: Option<&str>) -> Value {
+/// The presentation as a playlist entry plays it. Like the operator's view, an entry without an arrangement, or
+/// whose arrangement no longer exists, plays the master order whatever the presentation itself has selected.
+pub(crate) fn playlist_entry_item(item: &Value, entry: &Value) -> Value {
     let mut item = item.clone();
-    if let Some(id) = arrangement_id {
-        item["selectedArrangementId"] = serde_json::json!(id);
-    }
+    item["selectedArrangementId"] = entry_arrangement_id(entry).unwrap_or_default().into();
     item
+}
+
+pub(crate) fn entry_arrangement_id(entry: &Value) -> Option<&str> {
+    entry["arrangementId"].as_str().filter(|id| !id.is_empty())
 }
 
 pub(crate) fn arrangement_slides(
@@ -106,7 +109,7 @@ pub(crate) fn entry_cues(
     let id = entry["id"]
         .as_str()
         .ok_or("Playlist entry identity is required.")?;
-    let selected = playlist_entry_item(item, entry["arrangementId"].as_str());
+    let selected = playlist_entry_item(item, entry);
     let slides =
         crate::output_arrangement::resolve_live_arrangement_slides(&selected, None, Some(id))
             .ok_or("Playlist arrangement is unavailable.")?;
@@ -116,7 +119,7 @@ pub(crate) fn entry_cues(
         "items":summary.get(offset..end).unwrap_or_default(),
         "total":summary.len(),
         "nextOffset":(end < summary.len()).then_some(end),
-        "arrangementId":selected["selectedArrangementId"]
+        "arrangementId":entry_arrangement_id(entry)
     }))
 }
 
@@ -155,7 +158,7 @@ pub(crate) fn playlist_catalog(
             let Some(item) = items.iter().find(|item| item["id"] == item_id) else {
                 continue;
             };
-            let selected = playlist_entry_item(item, entry["arrangementId"].as_str());
+            let selected = playlist_entry_item(item, entry);
             let slides = crate::output_arrangement::resolve_live_arrangement_slides(
                 &selected,
                 None,
@@ -170,7 +173,7 @@ pub(crate) fn playlist_catalog(
                         .find(|arrangement| arrangement["id"] == selected["selectedArrangementId"])
                 })
                 .map(|arrangement| &arrangement["name"]);
-            summaries.push(serde_json::json!({"id":id,"presentationId":item["id"],"title":item["title"],"arrangementId":selected.get("selectedArrangementId"),"arrangementTitle":arrangement_title,"slides":cue_summaries(&slides)}));
+            summaries.push(serde_json::json!({"id":id,"presentationId":item["id"],"title":item["title"],"arrangementId":entry_arrangement_id(entry),"arrangementTitle":arrangement_title,"slides":cue_summaries(&slides)}));
         }
         result.push(
             serde_json::json!({"id":playlist["id"],"title":playlist["title"],"entries":summaries,"modern":{"type":playlist.get("type"),"parentId":playlist.get("parentId"),"items":modern_playlist_items(playlist_items, &items)?}}),
@@ -357,9 +360,7 @@ fn select_playlist_entry(
         .presentation(item_id)
         .ok_or("Presentation is unavailable.")?;
     let mut selected = snapshot.clone();
-    // The operator shows Master for playlist entries without an explicit arrangement.
-    let arrangement = entry["arrangementId"].as_str().or(operator.then_some(""));
-    selected["liveItem"] = playlist_entry_item(item, arrangement);
+    selected["liveItem"] = playlist_entry_item(item, entry);
     apply_operator_slide_preview(&mut selected["liveItem"], presentation_preview);
     selected["livePlaylistId"] = playlist["id"].clone();
     selected["livePlaylistEntryId"] = entry["id"].clone();
