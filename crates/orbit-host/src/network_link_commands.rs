@@ -105,6 +105,28 @@ pub fn run(app: &Host, state: &AppState, method: &str, args: &[Value]) -> Result
 
 /// Repeats the slide on air and its builds on the linked computers.
 pub(crate) fn share_live_slide(app: &Host) -> Result<(), String> {
+    share(app, |_, _| Ok(()))
+}
+
+/// Runs the action of this cue, on the timeline on air, on the linked computers.
+pub(crate) fn share_timeline_action(app: &Host, cue_id: &str) -> Result<(), String> {
+    share(app, |snapshot, cue| {
+        let index = snapshot["liveItem"]["timeline"]["cues"]
+            .as_array()
+            .and_then(|cues| cues.iter().position(|cue| cue["id"] == cue_id))
+            .ok_or("The timeline changed before its action reached the linked computers.")?;
+        if let Some(cue) = cue.as_object_mut() {
+            cue.remove("buildStep");
+            cue.insert("timelineAction".into(), json!(index));
+        }
+        Ok(())
+    })
+}
+
+fn share(
+    app: &Host,
+    edit: impl FnOnce(&Value, &mut Value) -> Result<(), String>,
+) -> Result<(), String> {
     let state = app.state::<AppState>();
     if !state
         .network_link
@@ -126,7 +148,8 @@ pub(crate) fn share_live_slide(app: &Host) -> Result<(), String> {
         workspace_io.require_active(&path)?;
         crate::remote_controls::cached_workspace(&path, workspace_io.revision(&path))?
     };
-    if let Some(cue) = crate::network_link_cue::cue(&workspace, &snapshot)? {
+    if let Some(mut cue) = crate::network_link_cue::cue(&workspace, &snapshot)? {
+        edit(&snapshot, &mut cue)?;
         run(app, state, "sendNetworkLinkCue", &[path, cue])?;
     }
     Ok(())

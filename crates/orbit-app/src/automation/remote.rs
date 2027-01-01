@@ -195,6 +195,11 @@ fn dispatch(runtime: &Runtime, request: &Value, cx: &mut App) {
         macro_run(runtime, request, cx);
         return;
     }
+    if command == "timelineAction" {
+        super::run(runtime, vec![request["action"].clone()], 0, cx);
+        report(runtime, request, Ok(()), cx);
+        return;
+    }
     if command == "audienceLook" {
         let look = entries(&runtime.content.read(cx).workspace["audienceLooks"])
             .into_iter()

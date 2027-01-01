@@ -612,11 +612,24 @@ pub use orbit_host::clear_groups::clear_patch;
 
 /// Repeats the slide on air on the linked computers, after every edit that is already queued.
 pub(crate) fn share_live_slide(runtime: &Runtime, cx: &mut App) {
+    share(runtime, cx, orbit_host::Host::share_live_slide);
+}
+
+/// Runs the action of a cue, on the timeline on air, on the linked computers.
+pub(crate) fn share_timeline_action(runtime: &Runtime, cue_id: String, cx: &mut App) {
+    share(runtime, cx, move |host| host.share_timeline_action(&cue_id));
+}
+
+fn share(
+    runtime: &Runtime,
+    cx: &mut App,
+    send: impl FnOnce(&orbit_host::Host) -> Result<(), String> + Send + 'static,
+) {
     let path = runtime.content.read(cx).workspace_path.clone();
     let host = runtime.host.clone();
     let answer = runtime
         .lanes
-        .command(&path, move || host.share_live_slide().map(|()| Value::Null));
+        .command(&path, move || send(&host).map(|()| Value::Null));
     let runtime = runtime.clone();
     cx.spawn(async move |cx| {
         let result = answer

@@ -322,6 +322,11 @@ impl Host {
         crate::network_link_commands::share_live_slide(self)
     }
 
+    /// Runs the action of a cue, on the timeline on air, on the linked computers.
+    pub fn share_timeline_action(&self, cue_id: &str) -> Result<(), String> {
+        crate::network_link_commands::share_timeline_action(self, cue_id)
+    }
+
     /// Operator cue commands share the native coordinator used by Remote, without network dispatch.
     pub fn execute_cue_command(&self, command: &str, payload: &Value) -> Result<Value, String> {
         if !matches!(

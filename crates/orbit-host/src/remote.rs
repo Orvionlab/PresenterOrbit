@@ -311,7 +311,15 @@ impl RemoteStatusHandle {
             || (status == "dispatched"
                 && !matches!(
                     command,
-                    Some("macro" | "message" | "prop" | "clearGroup" | "audioInput" | "videoInput")
+                    Some(
+                        "macro"
+                            | "message"
+                            | "prop"
+                            | "clearGroup"
+                            | "audioInput"
+                            | "videoInput"
+                            | "timelineAction"
+                    )
                 ))
             || (status == "completed" && command != Some("macro"))
         {
@@ -367,6 +375,7 @@ impl RemoteStatusHandle {
                         | "libraryCue"
                         | "playlistCue"
                         | "announcement"
+                        | "timelineAction"
                 )
             })
             .ok_or("Unsupported Network Link renderer command.")?;

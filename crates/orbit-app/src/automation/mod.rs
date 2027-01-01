@@ -450,6 +450,14 @@ pub fn on_due(runtime: &Runtime, event: &Value, cx: &mut App) {
         Ok(due) => due,
         Err(error) => return crate::cues::actions::error(runtime, cx, error),
     };
+    // The host applies some actions, such as media, itself and only reports the new state.
+    if event["source"] == "timeline"
+        && matches!(due, due::Due::Actions { .. } | due::Due::StatePatch { .. })
+    {
+        if let Some(id) = event["id"].as_str() {
+            crate::cues::actions::share_timeline_action(runtime, id.to_string(), cx);
+        }
+    }
     match due {
         due::Due::Ignore => {}
         due::Due::StatePatch { revision, patch } => runtime.output.update(cx, |output, cx| {

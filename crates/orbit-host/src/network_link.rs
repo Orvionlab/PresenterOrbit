@@ -82,6 +82,9 @@ pub enum NetworkLinkCue {
         /// The last build shown of a slide that stays on air; a slide that is taken carries none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         build_step: Option<u64>,
+        /// Runs the action at this stored position on the timeline of the presentation, without taking the slide.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timeline_action: Option<u32>,
     },
     Library {
         library_index: u32,
@@ -89,6 +92,8 @@ pub enum NetworkLinkCue {
         slide_index: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         build_step: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timeline_action: Option<u32>,
     },
     Media {
         bin_index: u32,
@@ -760,6 +765,14 @@ fn ensure_peer_queue(
 
 fn requires_control_ack(cue: &NetworkLinkCue) -> bool {
     match cue {
+        NetworkLinkCue::Playlist {
+            timeline_action: Some(_),
+            ..
+        }
+        | NetworkLinkCue::Library {
+            timeline_action: Some(_),
+            ..
+        } => true,
         NetworkLinkCue::ShowControl {
             control:
                 NetworkLinkShowControl::Macro
@@ -838,12 +851,13 @@ pub(crate) fn map_cue_with_snapshot(
     cue: &NetworkLinkCue,
     snapshot: Option<&Value>,
 ) -> Result<Value, String> {
-    let (mut payload, build_step) = match cue {
+    let (mut payload, build_step, timeline_action) = match cue {
         NetworkLinkCue::Playlist {
             playlist_index,
             entry_index,
             slide_index,
             build_step,
+            timeline_action,
         } => (
             map_playlist_cue(
                 workspace,
@@ -853,12 +867,14 @@ pub(crate) fn map_cue_with_snapshot(
                 *slide_index,
             )?,
             build_step,
+            timeline_action,
         ),
         NetworkLinkCue::Library {
             library_index,
             presentation_index,
             slide_index,
             build_step,
+            timeline_action,
         } => (
             map_library_cue(
                 workspace,
@@ -868,11 +884,27 @@ pub(crate) fn map_cue_with_snapshot(
                 *slide_index,
             )?,
             build_step,
+            timeline_action,
         ),
         NetworkLinkCue::Media { .. } | NetworkLinkCue::ShowControl { .. } => {
             return crate::network_link_controls::map_cue(workspace, workspace_path, cue, snapshot)
         }
     };
+    if let Some(index) = timeline_action {
+        if build_step.is_some() {
+            return Err("Network Link timeline action cannot carry a build step.".into());
+        }
+        let action = crate::WorkspaceRead::presentation(workspace, &payload["presentationId"])
+            .and_then(|item| item["timeline"]["cues"].get(*index as usize))
+            .map(|cue| &cue["action"])
+            .filter(|action| action.is_object())
+            .ok_or("Network Link timeline action is unavailable.")?;
+        return Ok(json!({
+            "command":"timelineAction",
+            "workspacePath":payload["workspacePath"],
+            "action":action,
+        }));
+    }
     if let Some(step) = build_step {
         if !(1..=9_007_199_254_740_991).contains(step) {
             return Err("Network Link build step is invalid.".into());
@@ -1107,6 +1139,7 @@ pub fn receive_and_apply(app: &Host, body: &[u8]) -> Result<Value, String> {
                 | "timerDefinition"
                 | "messageDefinition"
                 | "announcement"
+                | "timelineAction"
         ) {
         state
             .remote_status
