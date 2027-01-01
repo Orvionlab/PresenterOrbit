@@ -223,6 +223,11 @@ impl AuxiliaryWindows {
         Ok(true)
     }
 
+    pub fn is_open(cx: &App, kind: Kind) -> bool {
+        cx.try_global::<Self>()
+            .is_some_and(|manager| manager.open.contains(&kind))
+    }
+
     pub fn hide(cx: &mut App, kind: Kind) -> Result<(), String> {
         suspend_settings_inputs(kind, cx);
         let manager = cx.global::<Self>();
@@ -311,6 +316,7 @@ pub struct AuxiliaryView {
     licenses: Option<Entity<licenses::Licenses>>,
     support_status: Option<SharedString>,
     settings: Option<Entity<crate::settings::SettingsView>>,
+    history: Option<Entity<crate::history::HistoryView>>,
     manage: Option<Entity<crate::workspaces::manage::ManageView>>,
     prompt: Option<Entity<crate::workspaces::prompt::PromptView>>,
     _theme: [Subscription; 2],
@@ -328,6 +334,11 @@ impl AuxiliaryView {
                 .then(|| cx.new(|cx| licenses::Licenses::new(host.clone(), window, cx))),
             support_status: None,
             settings: None,
+            history: (kind == Kind::History)
+                .then(|| cx.try_global::<crate::settings::SharedRuntime>())
+                .flatten()
+                .map(|shared| shared.0.clone())
+                .map(|runtime| cx.new(|cx| crate::history::HistoryView::new(runtime, cx))),
             manage: None,
             prompt: None,
             _theme: follow_theme(window, cx),
@@ -400,6 +411,9 @@ impl AuxiliaryView {
         // A workspace prompt carries its request in the panel, and every request replaces the last.
         if let Some(prompt) = &self.prompt {
             prompt.update(cx, |prompt, cx| prompt.request(panel, cx));
+        }
+        if let Some(history) = &self.history {
+            history.update(cx, |history, cx| history.refresh(cx));
         }
         if let Some(manage) = &self.manage {
             manage.update(cx, |manage, cx| manage.shown(cx));
@@ -526,6 +540,7 @@ impl Render for AuxiliaryView {
         let title = match (kind, &self.about) {
             (Kind::Settings, _) => t.t("settings.title"),
             (Kind::Screens, _) => t.t("screenSettings.title"),
+            (Kind::History, _) => t.t("history.title"),
             (Kind::Workspaces, _) => t.t("workspace.manageTitle"),
             (Kind::WorkspacePrompt, _) => t.t("workspace.manageTitle"),
             (Kind::About, AboutView::Licenses) => t.t("about.licensesTitle"),
@@ -570,6 +585,10 @@ impl Render for AuxiliaryView {
             (Status::Ready, Kind::About) => self.about_body(t, cx),
             (Status::Ready, Kind::Settings | Kind::Screens) => match &self.settings {
                 Some(settings) => settings.clone().into_any_element(),
+                None => EmptyState::new(t.t("window.openFailed")).into_any_element(),
+            },
+            (Status::Ready, Kind::History) => match &self.history {
+                Some(history) => history.clone().into_any_element(),
                 None => EmptyState::new(t.t("window.openFailed")).into_any_element(),
             },
             (Status::Ready, Kind::Workspaces) => match &self.manage {

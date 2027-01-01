@@ -120,6 +120,7 @@ impl AppState {
 pub(crate) struct WorkspaceIoState {
     pub(crate) active_path: Option<PathBuf>,
     pub(crate) revisions: HashMap<PathBuf, u64>,
+    pub(crate) history: workspace_history::History,
 }
 
 impl WorkspaceIoState {
@@ -145,7 +146,19 @@ impl WorkspaceIoState {
         (self.revision(path) == expected).then_some(before)
     }
 
+    /// Counts a save and records what it changed for Undo.
     pub(crate) fn advance_revision(&mut self, path: &Path) -> u64 {
+        self.history.record(path);
+        self.count_revision(path)
+    }
+
+    /// Counts a save that Undo leaves alone: an undo itself, or what a collaborator changed.
+    pub(crate) fn advance_revision_unrecorded(&mut self, path: &Path) -> u64 {
+        self.history.skip(path);
+        self.count_revision(path)
+    }
+
+    fn count_revision(&mut self, path: &Path) -> u64 {
         let revision = self.revisions.entry(path.to_path_buf()).or_default();
         *revision = revision.saturating_add(1);
         *revision
@@ -153,6 +166,7 @@ impl WorkspaceIoState {
 
     pub(crate) fn activate(&mut self, path: &Path) -> u64 {
         self.active_path = Some(path.to_path_buf());
+        self.history.open(path);
         self.revision(path)
     }
 

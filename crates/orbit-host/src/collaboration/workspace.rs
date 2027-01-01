@@ -500,7 +500,7 @@ impl Peer {
             }
             let current = workspace::read_workspace(&self.path)?;
             shared::install(&self.path, current, merged, assets, &local.assets)?;
-            let revision = io.advance_revision(&self.path);
+            let revision = io.advance_revision_unrecorded(&self.path);
             drop(io);
             crate::remote_controls::prime_workspace_cache(&self.path, revision)?;
             self.tx

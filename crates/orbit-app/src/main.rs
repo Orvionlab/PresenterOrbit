@@ -19,6 +19,7 @@ mod error_reports;
 mod external;
 mod foreground;
 mod gap;
+mod history;
 mod imports;
 mod inline_name;
 mod keys;

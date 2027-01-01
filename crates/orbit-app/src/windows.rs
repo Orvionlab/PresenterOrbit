@@ -14,6 +14,7 @@ pub enum Kind {
     Settings,
     Screens,
     About,
+    History,
     Workspaces,
     #[serde(rename = "workspace-prompt")]
     WorkspacePrompt,
@@ -21,10 +22,11 @@ pub enum Kind {
 
 impl Kind {
     // `WorkspacePrompt` follows `Workspaces`, the window it belongs to.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Settings,
         Self::Screens,
         Self::About,
+        Self::History,
         Self::Workspaces,
         Self::WorkspacePrompt,
     ];
@@ -39,6 +41,7 @@ impl Kind {
             Self::Settings => "settings",
             Self::Screens => "screens",
             Self::About => "about",
+            Self::History => "history",
             Self::Workspaces => "workspaces",
             Self::WorkspacePrompt => "workspace-prompt",
         }
@@ -50,6 +53,7 @@ impl Kind {
             Self::Settings => "Presenter Orbit Settings",
             Self::Screens => "Presenter Orbit Screen Settings",
             Self::About => "About Presenter Orbit",
+            Self::History => "Presenter Orbit History",
             Self::Workspaces => "Manage Workspaces",
             Self::WorkspacePrompt => "Workspace",
         }
@@ -60,6 +64,7 @@ impl Kind {
         match self {
             Self::Settings | Self::Screens => (1180., 760.),
             Self::About => (760., 600.),
+            Self::History => (480., 560.),
             Self::Workspaces => (460., 420.),
             Self::WorkspacePrompt => (400., 300.),
         }
@@ -69,6 +74,7 @@ impl Kind {
         match self {
             Self::Settings | Self::Screens => (760., 520.),
             Self::About => (420., 360.),
+            Self::History => (360., 300.),
             Self::Workspaces => (360., 300.),
             Self::WorkspacePrompt => (320., 240.),
         }

@@ -971,9 +971,7 @@ impl AppView {
                     } else if matches!(action, "undo" | "redo")
                         && !view.cue_thumbnails.read(cx).reflow_open()
                     {
-                        view.documents.update(cx, |documents, cx| {
-                            documents.edit_theme_history(action == "undo", cx)
-                        });
+                        crate::history::change(&view.runtime, action == "undo", None, cx).detach();
                     } else {
                         view.cue_thumbnails
                             .update(cx, |cues, cx| cues.edit_command(action, window, cx));
@@ -1445,6 +1443,12 @@ impl AppView {
                 view.clone(),
             );
         }
+        open(
+            &self.commands,
+            "open-history",
+            json!({ "kind": "history" }),
+            view.clone(),
+        );
         open(
             &self.commands,
             "open-about",
@@ -2173,16 +2177,9 @@ impl AppView {
                         continue;
                     }
                     let commands = self.commands.clone();
-                    let allowed = if self.canvas_open {
-                        self.canvas.read(cx).can_edit(action)
-                    } else {
-                        !matches!(action, "undo" | "redo")
-                            || (!self.cue_thumbnails.read(cx).reflow_open()
-                                && self
-                                    .documents
-                                    .read(cx)
-                                    .can_edit_theme_history(action == "undo", cx))
-                    };
+                    let allowed = !self.canvas_open
+                        || matches!(action, "undo" | "redo")
+                        || self.canvas.read(cx).can_edit(action);
                     let mut item = MenuItem::new(t.t(&format!("appMenu.edit.{action}")))
                         .disabled(!allowed)
                         .on_click(move |_, window, cx| {
@@ -2193,6 +2190,7 @@ impl AppView {
                     }
                     entries.push(item.into());
                 }
+                entries.insert(2, command(t.t("history.menu"), "open-history", None));
                 entries.extend([
                     MenuEntry::Separator,
                     command(t.t("toolbar.search"), "open-search", Some("Ctrl+F")),

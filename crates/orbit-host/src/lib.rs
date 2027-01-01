@@ -223,6 +223,7 @@ pub use workspace::{
     PropsMutationResult,
 };
 mod workspace_export;
+mod workspace_history;
 mod workspace_import;
 pub use workspace_import::unique_import_title as unique_suffixed_title;
 mod workspace_import_selection;
@@ -592,6 +593,8 @@ fn bridge_invoke_inner(
             )),
         "forgetMissingMedia" => forget_missing_media(state, &args),
         "trashMedia" => trash_media(state, &args),
+        "listWorkspaceHistory" => workspace_history::list(state, &args),
+        "changeWorkspaceHistory" => workspace_history::change(state, &args),
         "applyWorkspaceOps" => apply_workspace_ops(state, &args),
         "saveMediaState" => save_media_state(state, &args),
         "mutateMediaLibrary" => mutate_media_library(state, &args),
@@ -4115,11 +4118,6 @@ fn mutate_presentation_library(state: &AppState, args: &[Value]) -> Result<Value
         };
         let mut response = json!({ "revision": revision, "changed": result.changed() });
         if let Some(record) = result.record {
-            if mutation["operation"]["type"] == "setSlidesTheme"
-                && mutation["operation"].get("expectedSlides").is_some()
-            {
-                response["themeSlides"] = record.item["slides"].clone();
-            }
             response["record"] = json!({ "index": record.index, "item": record.item });
             response["keys"] = Value::Object(record.keys);
         }
@@ -4158,19 +4156,6 @@ fn mutate_presentation_library(state: &AppState, args: &[Value]) -> Result<Value
         remote_controls::prime_workspace_cache(&path, revision)?;
     }
     answer_workspace(&mut response, before, result.changed, &result.workspace);
-    if result.changed
-        && mutation["operation"]["type"] == "setSlidesTheme"
-        && mutation["operation"].get("expectedSlides").is_some()
-    {
-        if let Some(item) = result
-            .workspace
-            .presentations()
-            .iter()
-            .find(|item| item["id"] == mutation["itemId"])
-        {
-            response["themeSlides"] = item["slides"].clone();
-        }
-    }
     if let Some(created_library_id) = result.created_library_id {
         response["createdLibraryId"] = json!(created_library_id);
     }

@@ -209,13 +209,6 @@ struct HeaderColor {
     color: String,
 }
 
-struct ThemeUndo {
-    workspace: String,
-    item: String,
-    before: Value,
-    after: Value,
-}
-
 pub struct DocumentsView {
     runtime: Runtime,
     rows: Vec<Row>,
@@ -229,8 +222,6 @@ pub struct DocumentsView {
     custom_size: Option<Entity<SizeDialog>>,
     theme_picker: Option<Entity<ThemePicker>>,
     assign_theme_picker: Option<Entity<ThemePicker>>,
-    theme_undo: Vec<ThemeUndo>,
-    theme_redo: Vec<ThemeUndo>,
     saving_theme: bool,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
@@ -314,8 +305,6 @@ impl DocumentsView {
             custom_size: None,
             theme_picker: None,
             assign_theme_picker: None,
-            theme_undo: Vec::new(),
-            theme_redo: Vec::new(),
             saving_theme: false,
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
@@ -1125,7 +1114,6 @@ impl DocumentsView {
         if self.saving_theme || slides.is_empty() {
             return;
         }
-        let workspace = content.workspace_path.clone();
         let item = item.to_owned();
         let before = Value::Array(slides.clone());
         let ids = slides.iter().map(|slide| &slide["id"]).collect::<Vec<_>>();
@@ -1137,84 +1125,9 @@ impl DocumentsView {
         );
         self.saving_theme = true;
         cx.spawn(async move |view, cx| {
-            let result = task.await;
+            task.await;
             let _ = view.update(cx, |view, cx| {
                 view.saving_theme = false;
-                let content = view.runtime.content.read(cx);
-                if content.workspace_path == workspace {
-                    if let Some(after) = result
-                        .filter(|result| result["changed"] == true)
-                        .and_then(|mut result| result.get_mut("themeSlides").map(Value::take))
-                        .filter(|after| *after != before)
-                    {
-                        view.theme_undo.retain(|entry| entry.workspace == workspace);
-                        view.theme_undo.push(ThemeUndo {
-                            workspace,
-                            item,
-                            before,
-                            after,
-                        });
-                        view.theme_redo.clear();
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub fn can_edit_theme_history(&self, undo: bool, cx: &App) -> bool {
-        let history = if undo {
-            &self.theme_undo
-        } else {
-            &self.theme_redo
-        };
-        let content = self.runtime.content.read(cx);
-        !self.saving_theme
-            && history.last().is_some_and(|entry| {
-                entry.workspace == content.workspace_path
-                    && content.items.get(&entry.item).is_some_and(|item| {
-                        let expected = if undo { &entry.after } else { &entry.before };
-                        &item.value["slides"] == expected
-                    })
-            })
-    }
-
-    pub fn edit_theme_history(&mut self, undo: bool, cx: &mut Context<Self>) {
-        if !self.can_edit_theme_history(undo, cx) {
-            return;
-        }
-        let stack = if undo {
-            &mut self.theme_undo
-        } else {
-            &mut self.theme_redo
-        };
-        let Some(entry) = stack.pop() else {
-            return;
-        };
-        let (expected, slides) = if undo {
-            (&entry.after, &entry.before)
-        } else {
-            (&entry.before, &entry.after)
-        };
-        let task = crate::cues::actions::mutate_checked(
-            &self.runtime,
-            &entry.item,
-            serde_json::json!({"type":"setSlideDocument","expectedSlides":expected,"slides":slides}),
-            cx,
-        );
-        self.saving_theme = true;
-        cx.spawn(async move |view, cx| {
-            let saved = task.await.is_some();
-            let _ = view.update(cx, |view, cx| {
-                view.saving_theme = false;
-                if entry.workspace == view.runtime.content.read(cx).workspace_path {
-                    if saved == undo {
-                        view.theme_redo.push(entry);
-                    } else {
-                        view.theme_undo.push(entry);
-                    }
-                }
                 cx.notify();
             });
         })

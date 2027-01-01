@@ -27,4 +27,5 @@ mod surface;
 mod toolbar;
 mod view;
 pub use content_document::DocumentKind;
+pub use document::ThemeDocument;
 pub use view::{CanvasEvent, SlideCanvas};

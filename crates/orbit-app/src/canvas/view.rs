@@ -1405,9 +1405,7 @@ impl SlideCanvas {
             }
             "z" if modifier && !self.saving && matches!(self.gesture, Gesture::Idle) => {
                 if event.keystroke.modifiers.shift {
-                    if let Some(slide) = self.redo.last() {
-                        self.save((**slide).clone(), History::Redo, cx);
-                    }
+                    self.redo_last(cx);
                 } else if let Some(base) = self.editor.base.take() {
                     self.editor.edit_nonce += 1;
                     self.redo.push(self.slide.clone());
@@ -1419,12 +1417,12 @@ impl SlideCanvas {
                     self.request_raster(cx);
                 } else if let Some(slide) = self.undo.last() {
                     self.save((**slide).clone(), History::Undo, cx);
+                } else {
+                    crate::history::change(&self.runtime, true, None, cx).detach();
                 }
             }
             "y" if modifier && !self.saving && matches!(self.gesture, Gesture::Idle) => {
-                if let Some(slide) = self.redo.last() {
-                    self.save((**slide).clone(), History::Redo, cx);
-                }
+                self.redo_last(cx);
             }
             "delete" | "backspace" if !self.saving && matches!(self.gesture, Gesture::Idle) => {
                 let mut slide = (*self.slide).clone();
@@ -1446,6 +1444,13 @@ impl SlideCanvas {
         }
         cx.stop_propagation();
         cx.notify();
+    }
+    fn redo_last(&mut self, cx: &mut Context<Self>) {
+        if let Some(slide) = self.redo.last() {
+            self.save((**slide).clone(), History::Redo, cx);
+        } else {
+            crate::history::change(&self.runtime, false, None, cx).detach();
+        }
     }
     pub fn can_edit(&self, action: &str) -> bool {
         if self.saving || !matches!(self.gesture, Gesture::Idle) {
@@ -1481,7 +1486,8 @@ impl SlideCanvas {
             self.document_list_action(action, window, cx);
             return;
         }
-        if !self.can_edit(action) {
+        // Without an edit of its own to undo, the canvas passes Undo and Redo on to the workspace history.
+        if !matches!(action, "undo" | "redo") && !self.can_edit(action) {
             return;
         }
         match action {

@@ -687,14 +687,50 @@ impl Runtime {
                 content.apply_canonical(snapshot);
                 cx.notify();
             });
-            let live = &self.output.read(cx).live;
-            if live["liveItem"]["unsaved"] != true
-                && live["liveItemId"]
-                    .as_str()
-                    .is_some_and(|id| !self.content.read(cx).items.contains(id))
-            {
-                crate::cues::actions::clear_removed_slide(self, cx);
+            self.clear_removed_live_item(cx);
+        });
+    }
+
+    fn clear_removed_live_item(&self, cx: &mut App) {
+        let live = &self.output.read(cx).live;
+        if live["liveItem"]["unsaved"] != true
+            && live["liveItemId"]
+                .as_str()
+                .is_some_and(|id| !self.content.read(cx).items.contains(id))
+        {
+            crate::cues::actions::clear_removed_slide(self, cx);
+        }
+    }
+
+    /// After Undo or Redo removed content: nothing that is gone stays live or selected.
+    pub fn drop_missing_items(&self, cx: &mut App) {
+        self.clear_removed_live_item(cx);
+        self.edit_ui(cx, |content, ui| {
+            let item_gone = !ui.selected_library_item_id.is_empty()
+                && !content.items.contains(&ui.selected_library_item_id);
+            ui.selected_library_ids
+                .retain(|id| content.library(id).is_some());
+            ui.selected_playlist_ids
+                .retain(|id| content.playlist(id).is_some());
+            if content.library(&ui.selected_library_id).is_none() {
+                ui.selected_library_id = content
+                    .libraries
+                    .first()
+                    .map(|library| library.id.clone())
+                    .unwrap_or_default();
             }
+            if content.playlist(&ui.selected_playlist_id).is_none() {
+                ui.selected_playlist_id.clear();
+            }
+            if item_gone {
+                ui.selected_library_item_id.clear();
+            }
+            // Rows can have moved, so positions in the lists no longer count.
+            ui.selected_documents
+                .retain(|selected| content.items.contains(&selected.item_id));
+            ui.document_anchor = None;
+            ui.library_anchor = None;
+            ui.playlist_anchor = None;
         });
     }
 

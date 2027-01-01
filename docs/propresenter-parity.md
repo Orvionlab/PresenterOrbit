@@ -124,7 +124,7 @@ ProPresenter baseline: [Working with slides](https://learn.renewedvision.com/pro
 | CUE-06 | Slide notes | I | Notes and note runs are stored; current/next notes can feed stage linked text. | E03, E07 |
 | CUE-07 | Media drop onto a cue | I | Cue media-drop controller and native media-slide insertion exist. | E03, E08 |
 | CUE-08 | Object-based slide editor | I | Uses the shared editor surface with composed slide documents, primary text, theme overrides, and persistence. | E05 |
-| CUE-09 | Undo / redo in slide editing | I | Per-document histories and undo operations exist. No claim of global undo across every subsystem. | E05 |
+| CUE-09 | Undo / redo in slide editing | I | Per-document histories and undo operations exist. Other workspace content shares one undo history with a History window; screens, inputs and settings are outside it. | E05 |
 | CUE-10 | Edit while preserving live content | I | `editorProgramSnapshot` freezes the live item, slide, and themes while authoring proceeds. Hardware/output rehearsal remains necessary. | E05, E10 |
 | CUE-11 | Send edited slide to program | I | Slide editor has show/update controls and native output synchronization. | E05, E10 |
 | CUE-12 | Next / previous slide | I | Navigation supports arrangements, enabled slides, and native remote execution. | E04, E10, E12 |

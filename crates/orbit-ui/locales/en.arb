@@ -13271,6 +13271,214 @@
   "@media.action.addFiles": {"description": "Choose images or videos to copy into the workspace and add to the selected media playlist."},
   "media.import.selectPlaylist": "Select a media playlist to add files",
   "@media.import.selectPlaylist": {"description": "Explains why the media add button is disabled outside a media playlist."},
+  "history.menu": "History…",
+  "@history.menu": {
+    "description": "Edit menu command that opens the History window."
+  },
+  "history.title": "History",
+  "@history.title": {
+    "description": "Title of the window that lists recent changes."
+  },
+  "history.empty": "No changes since this workspace was opened.",
+  "@history.empty": {
+    "description": "Shown in the History window when nothing was changed."
+  },
+  "history.undo": "Undo",
+  "@history.undo": {
+    "description": "Button that takes one change in the History window back."
+  },
+  "history.redo": "Redo",
+  "@history.redo": {
+    "description": "Button that does an undone change in the History window again."
+  },
+  "history.undone": "Undone: {change}",
+  "@history.undone": {
+    "description": "Status after Undo; {change} names the change."
+  },
+  "history.redone": "Redone: {change}",
+  "@history.redone": {
+    "description": "Status after Redo; {change} names the change."
+  },
+  "history.failed": "The change could not be undone or redone: {error}",
+  "@history.failed": {
+    "description": "Status when Undo or Redo fails; {error} is the cause."
+  },
+  "history.more": "{name} +{count}",
+  "@history.more": {
+    "description": "A change of several records: the first name and how many others."
+  },
+  "history.added": "Added",
+  "@history.added": {
+    "description": "What happened to a record in the History window."
+  },
+  "history.removed": "Deleted",
+  "@history.removed": {
+    "description": "What happened to a record in the History window."
+  },
+  "history.changed": "Edited",
+  "@history.changed": {
+    "description": "What happened to a record in the History window."
+  },
+  "history.moved": "Reordered",
+  "@history.moved": {
+    "description": "What happened to records in the History window."
+  },
+  "history.renamed": "Renamed from {name}",
+  "@history.renamed": {
+    "description": "What happened to a record; {name} is the previous name."
+  },
+  "history.slidesAdded": "Slides added: {count}",
+  "@history.slidesAdded": {
+    "description": "Number of slides added to a presentation."
+  },
+  "history.slidesRemoved": "Slides deleted: {count}",
+  "@history.slidesRemoved": {
+    "description": "Number of slides deleted from a presentation."
+  },
+  "history.slidesChanged": "Slides edited: {numbers}",
+  "@history.slidesChanged": {
+    "description": "Numbers of the edited slides of a presentation."
+  },
+  "history.itemsAdded": "Items added: {count}",
+  "@history.itemsAdded": {
+    "description": "Number of items added to a playlist or other list."
+  },
+  "history.itemsRemoved": "Items removed: {count}",
+  "@history.itemsRemoved": {
+    "description": "Number of items removed from a playlist or other list."
+  },
+  "history.itemsChanged": "Items edited: {count}",
+  "@history.itemsChanged": {
+    "description": "Number of edited items in a playlist or other list."
+  },
+  "history.blocked.empty.undo": "Nothing to undo.",
+  "@history.blocked.empty.undo": {
+    "description": "Status when Undo has no change to take back."
+  },
+  "history.blocked.empty.redo": "Nothing to redo.",
+  "@history.blocked.empty.redo": {
+    "description": "Status when Redo has no change to do again."
+  },
+  "history.blocked.changed": "Changed again later",
+  "@history.blocked.changed": {
+    "description": "Why a change cannot be undone: the same content changed again."
+  },
+  "history.blocked.missing": "The media file is no longer there",
+  "@history.blocked.missing": {
+    "description": "Why deleting media cannot be undone: its file is in the trash or gone."
+  },
+  "history.blocked.dependent": "Later changes depend on this",
+  "@history.blocked.dependent": {
+    "description": "Why a change cannot be undone on its own."
+  },
+  "history.type.themes": "Theme",
+  "@history.type.themes": {
+    "description": "Kind of content in the History window."
+  },
+  "history.type.libraries": "Library",
+  "@history.type.libraries": {
+    "description": "Kind of content in the History window."
+  },
+  "history.type.library": "Presentation",
+  "@history.type.library": {
+    "description": "Kind of content in the History window."
+  },
+  "history.type.mediaLibraries": "Media playlist",
+  "@history.type.mediaLibraries": {
+    "description": "Kind of content in the History window."
+  },
+  "history.type.media": "Media",
+  "@history.type.media": {
+    "description": "Kind of content in the History window."
+  },
+  "history.type.playlist": "Playlist",
+  "@history.type.playlist": {
+    "description": "Kind of content in the History window."
+  },
+  "history.type.propFolders": "Prop collection",
+  "@history.type.propFolders": {
+    "description": "Kind of content in the History window."
+  },
+  "history.type.props": "Prop",
+  "@history.type.props": {
+    "description": "Kind of content in the History window."
+  },
+  "history.type.masks": "Mask",
+  "@history.type.masks": {
+    "description": "Kind of content in the History window."
+  },
+  "history.type.stageLayouts": "Stage layout",
+  "@history.type.stageLayouts": {
+    "description": "Kind of content in the History window."
+  },
+  "history.type.macroCollections": "Macro collection",
+  "@history.type.macroCollections": {
+    "description": "Kind of content in the History window."
+  },
+  "history.type.macros": "Macro",
+  "@history.type.macros": {
+    "description": "Kind of content in the History window."
+  },
+  "history.type.messages": "Message",
+  "@history.type.messages": {
+    "description": "Kind of content in the History window."
+  },
+  "history.type.countdownTimers": "Timer",
+  "@history.type.countdownTimers": {
+    "description": "Kind of content in the History window."
+  },
+  "history.type.tickers": "Ticker",
+  "@history.type.tickers": {
+    "description": "Kind of content in the History window."
+  },
+  "history.type.clearGroups": "Clear group",
+  "@history.type.clearGroups": {
+    "description": "Kind of content in the History window."
+  },
+  "history.type.groupSettings": "Slide groups",
+  "@history.type.groupSettings": {
+    "description": "Kind of content in the History window."
+  },
+  "history.type.groups": "Slide groups",
+  "@history.type.groups": {
+    "description": "Kind of content in the History window."
+  },
+  "history.type.slideLabels": "Slide labels",
+  "@history.type.slideLabels": {
+    "description": "Kind of content in the History window."
+  },
+  "history.type.scheduledEvents": "Scheduled event",
+  "@history.type.scheduledEvents": {
+    "description": "Kind of content in the History window."
+  },
+  "history.type.plans": "Plan",
+  "@history.type.plans": {
+    "description": "Kind of content in the History window."
+  },
+  "history.type.audienceLooks": "Look",
+  "@history.type.audienceLooks": {
+    "description": "Kind of content in the History window."
+  },
+  "history.type.layerTransitions": "Layer transitions",
+  "@history.type.layerTransitions": {
+    "description": "Kind of content in the History window."
+  },
+  "history.type.transitionPresets": "Transition preset",
+  "@history.type.transitionPresets": {
+    "description": "Kind of content in the History window."
+  },
+  "history.type.mediaEffectPresets": "Effect preset",
+  "@history.type.mediaEffectPresets": {
+    "description": "Kind of content in the History window."
+  },
+  "history.type.recordingPresets": "Recording preset",
+  "@history.type.recordingPresets": {
+    "description": "Kind of content in the History window."
+  },
+  "history.type.ccliTemplate": "CCLI slide",
+  "@history.type.ccliTemplate": {
+    "description": "Kind of content in the History window."
+  },
   "appMenu.edit.undo": "Undo",
   "@appMenu.edit.undo": {
     "description": "Application menu command: Undo."

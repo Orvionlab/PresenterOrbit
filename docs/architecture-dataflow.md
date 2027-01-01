@@ -565,3 +565,15 @@ state in memory.
   and Clippy (`scripts/check-clippy.mts` denies warnings across the workspace).
 - `npm run verify` adds the [operator end-to-end tests](e2e-testing.md).
 - `node scripts/gpui-smoke.mts --dir <unpacked package>` starts a packaged build on a private data folder.
+
+## Undo history
+
+Every workspace save ends in `WorkspaceIoState::advance_revision`, which records the changed records in `crates/orbit-host/src/workspace_history.rs`. Undo, Redo and the History window (Edit > History) use this list.
+
+- It holds the last 100 changes of the open workspace in memory. Opening another workspace or closing the app ends it.
+- It covers the content in `KEYS`. Screens, inputs, devices, trigger bindings, key mappings, settings, the live stage message and changes received from a collaborator are not recorded.
+- Edits of the same records within 3 seconds of each other become one change, up to 30 seconds. Added, removed or moved slides and items stay separate changes.
+- A change that exactly takes back the previous one marks that one as undone. A new change drops the undone ones.
+- One older change can be undone on its own while nothing later changed the same records or depends on it. Deleted media can come back only while its file exists.
+
+The slide canvas, Reflow and the motion editor keep their own steps. The canvas passes Undo on to this history when it has no step left.
