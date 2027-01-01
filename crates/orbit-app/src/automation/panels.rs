@@ -1916,10 +1916,14 @@ impl Render for Panels {
                                 if modifiers.shift || modifiers.control || modifiers.platform {
                                     return;
                                 }
-                                this.run(
-                                    vec![Self::action(Panel::Macros, &run_id, "run", &Value::Null)],
+                                let action =
+                                    Self::action(Panel::Macros, &run_id, "run", &Value::Null);
+                                crate::cues::actions::share_action(
+                                    &this.runtime,
+                                    action.clone(),
                                     cx,
                                 );
+                                this.run(vec![action], cx);
                             }));
                         div()
                             .flex()

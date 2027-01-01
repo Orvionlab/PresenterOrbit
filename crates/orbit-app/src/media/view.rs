@@ -308,6 +308,7 @@ impl MediaBin {
                     cx.notify();
                 });
             }
+            this.share_playlist(cx);
             cx.notify();
         });
         let subscription = cx.observe(&runtime.content, |this, _, cx| {
@@ -1284,6 +1285,19 @@ impl MediaBin {
             });
             cx.notify();
         });
+        self.share_playlist(cx);
+    }
+    pub(super) fn share_playlist(&mut self, cx: &mut Context<Self>) {
+        if let Some((id, library)) = self.playlist.advanced() {
+            self.share_media(&id, &library, "trigger", cx);
+        }
+    }
+    fn share_media(&self, id: &str, library: &str, value: &str, cx: &mut Context<Self>) {
+        crate::cues::actions::share_action(
+            &self.runtime,
+            json!({"type":"media","targetId":id,"libraryId":library,"value":value}),
+            cx,
+        );
     }
     fn audition(&mut self, play: bool, cx: &mut Context<Self>) {
         if !play {
@@ -1672,10 +1686,19 @@ impl MediaBin {
             ],
             cx,
         );
+        let library = if item["type"] == "audio" {
+            &self.audio_library
+        } else {
+            &self.library
+        };
+        self.share_media(id, library, "trigger", cx);
         let suppress = alt_click
             && self.runtime.output.read(cx).settings["generalSettings"]
                 ["altClickSuppressesVideoAutoStart"]
                 == json!(true);
+        if suppress && item["type"] == "video" {
+            self.share_media(id, library, "pause", cx);
+        }
         self.runtime.output.update(cx, |output, cx| {
             let config = output
                 .snapshot
@@ -1690,7 +1713,7 @@ impl MediaBin {
                 if item["type"] == "audio" {
                     model::select_audio(live, id, &self.audio_library);
                     self.playlist
-                        .follow(&self.workspace, &self.audio_library, id);
+                        .take_by_hand(&self.workspace, &self.audio_library, id);
                 } else {
                     let selection = live["backgroundSelectionId"].as_u64().unwrap_or(0) + 1;
                     live["backgroundId"] = json!(id);

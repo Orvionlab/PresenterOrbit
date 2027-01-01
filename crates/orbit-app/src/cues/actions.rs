@@ -620,6 +620,12 @@ pub(crate) fn share_timeline_action(runtime: &Runtime, cue_id: String, cx: &mut 
     share(runtime, cx, move |host| host.share_timeline_action(&cue_id));
 }
 
+/// Repeats an operator's action, such as a macro or media, on the linked computers.
+pub(crate) fn share_action(runtime: &Runtime, action: Value, cx: &mut App) {
+    let path = runtime.content.read(cx).workspace_path.clone();
+    share(runtime, cx, move |host| host.share_action(&path, &action));
+}
+
 fn share(
     runtime: &Runtime,
     cx: &mut App,

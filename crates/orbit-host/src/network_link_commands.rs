@@ -123,17 +123,43 @@ pub(crate) fn share_timeline_action(app: &Host, cue_id: &str) -> Result<(), Stri
     })
 }
 
+/// Repeats an operator's action, such as a macro or media, on the linked computers.
+pub(crate) fn share_action(app: &Host, workspace: &str, action: &Value) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    if !can_send(state)? {
+        return Ok(());
+    }
+    let path = json!(workspace);
+    if let Some(cue) = crate::network_link_cue::action(&read(state, &path)?, action)? {
+        run(app, state, "sendNetworkLinkCue", &[path, cue])?;
+    }
+    Ok(())
+}
+
+fn can_send(state: &AppState) -> Result<bool, String> {
+    Ok(state
+        .network_link
+        .lock()
+        .map_err(|_| "Network Link state is unavailable.")?
+        .can_send())
+}
+
+fn read(
+    state: &AppState,
+    path: &Value,
+) -> Result<crate::workspace_document::WorkspaceDocument, String> {
+    let path = crate::active_workspace(state, path.clone())?;
+    let mut workspace_io = crate::lock_workspace_io(state)?;
+    workspace_io.require_active(&path)?;
+    crate::remote_controls::cached_workspace(&path, workspace_io.revision(&path))
+}
+
 fn share(
     app: &Host,
     edit: impl FnOnce(&Value, &mut Value) -> Result<(), String>,
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
-    if !state
-        .network_link
-        .lock()
-        .map_err(|_| "Network Link state is unavailable.")?
-        .can_send()
-    {
+    if !can_send(state)? {
         return Ok(());
     }
     let snapshot = crate::lock_output_snapshot_state(&state.output_snapshot)?
@@ -142,12 +168,7 @@ fn share(
         .map(|cached| cached.snapshot.clone())
         .ok_or("Native output has not accepted a snapshot yet.")?;
     let path = snapshot["playbackWorkspacePath"].clone();
-    let workspace = {
-        let path = crate::active_workspace(state, path.clone())?;
-        let mut workspace_io = crate::lock_workspace_io(state)?;
-        workspace_io.require_active(&path)?;
-        crate::remote_controls::cached_workspace(&path, workspace_io.revision(&path))?
-    };
+    let workspace = read(state, &path)?;
     if let Some(mut cue) = crate::network_link_cue::cue(&workspace, &snapshot)? {
         edit(&snapshot, &mut cue)?;
         run(app, state, "sendNetworkLinkCue", &[path, cue])?;

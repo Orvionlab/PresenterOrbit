@@ -236,6 +236,7 @@ pub(super) fn run_binding(runtime: &Runtime, binding: &Value, cx: &mut App) -> R
         &runtime.ui.read(cx).selected_library_item_id,
         binding,
     )?;
+    crate::cues::actions::share_action(runtime, action.clone(), cx);
     super::run(runtime, vec![action], 0, cx);
     Ok(())
 }

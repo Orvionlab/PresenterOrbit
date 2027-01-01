@@ -129,7 +129,8 @@ impl Panels {
     fn control_timer(&mut self, id: &str, command: &'static str, cx: &mut Context<Self>) {
         let runtime = self.runtime.clone();
         let action = Self::action(Panel::Timers, id, command, &Value::Null);
-        super::super::timeline::record_operator(&runtime, &[action], cx);
+        super::super::timeline::record_operator(&runtime, std::slice::from_ref(&action), cx);
+        crate::cues::actions::share_action(&runtime, action, cx);
         super::super::timeline::suppress_operator(true, cx);
         let path = runtime.content.read(cx).workspace_path.clone();
         let (host, scope, id) = (runtime.host.clone(), path.clone(), id.to_owned());

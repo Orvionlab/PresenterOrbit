@@ -547,6 +547,7 @@ impl PropsPanel {
             .copied()
             .unwrap_or(true);
         let action = toggle_action(prop, live, single, uuid::Uuid::new_v4().to_string());
+        crate::cues::actions::share_action(&self.runtime, action.clone(), cx);
         crate::automation::run_operator(&self.runtime, vec![action], cx);
     }
 

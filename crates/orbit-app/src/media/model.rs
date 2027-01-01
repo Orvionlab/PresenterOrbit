@@ -397,14 +397,27 @@ pub struct Playlist {
     action_selection: Option<u64>,
     pending: Option<Value>,
     played: HashSet<String>,
+    /// Started by hand here, so the linked computers wait for its next tracks. Each runs the playlist of an
+    /// action by itself.
+    by_hand: bool,
+    /// The track and playlist it moved on to, for the linked computers.
+    advanced: Option<(String, String)>,
 }
 
 impl Playlist {
+    pub fn take_by_hand(&mut self, workspace: &str, library: &str, track: &str) {
+        self.follow(workspace, library, track);
+        self.by_hand = true;
+    }
+    pub fn advanced(&mut self) -> Option<(String, String)> {
+        self.advanced.take()
+    }
     pub fn active(&self) -> bool {
         self.active.is_some()
     }
     pub fn follow(&mut self, workspace: &str, library: &str, track: &str) {
         self.active = Some((workspace.into(), library.into()));
+        self.by_hand = false;
         self.pending = None;
         self.played.clear();
         self.played.insert(track.into());
@@ -489,6 +502,9 @@ impl Playlist {
             Some(next) => {
                 self.played.insert(text(next, "id").into());
                 select_audio(live, text(next, "id"), &id);
+                if self.by_hand {
+                    self.advanced = Some((text(next, "id").into(), id));
+                }
             }
             None => self.stop(),
         }

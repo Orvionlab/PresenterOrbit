@@ -327,6 +327,11 @@ impl Host {
         crate::network_link_commands::share_timeline_action(self, cue_id)
     }
 
+    /// Repeats an operator's action, such as a macro or media, on the linked computers.
+    pub fn share_action(&self, workspace: &str, action: &Value) -> Result<(), String> {
+        crate::network_link_commands::share_action(self, workspace, action)
+    }
+
     /// Operator cue commands share the native coordinator used by Remote, without network dispatch.
     pub fn execute_cue_command(&self, command: &str, payload: &Value) -> Result<Value, String> {
         if !matches!(

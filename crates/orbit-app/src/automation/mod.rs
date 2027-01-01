@@ -292,6 +292,11 @@ pub fn run_operator(runtime: &Runtime, actions: Vec<Value>, cx: &mut App) {
 /// A manual message take or clear runs on the operator lane, independent of workspace writes.
 fn run_message_operator(runtime: &Runtime, action: Value, draft: Option<Value>, cx: &mut App) {
     timeline::record_operator(runtime, std::slice::from_ref(&action), cx);
+    let mut shared = action.clone();
+    if let Some(draft) = &draft {
+        shared["details"] = json!({"tokenValues": draft["tokenValues"]});
+    }
+    crate::cues::actions::share_action(runtime, shared, cx);
     timeline::suppress_operator(true, cx);
     let path = runtime.content.read(cx).workspace_path.clone();
     let host = runtime.host.clone();
@@ -551,6 +556,7 @@ pub fn run_hotkey(runtime: &Runtime, keystroke: &gpui::Keystroke, cx: &mut App) 
         return false;
     };
     let action = json!({"id": format!("hotkey-{id}"), "type": "macro", "targetId": id});
+    crate::cues::actions::share_action(runtime, action.clone(), cx);
     run(runtime, vec![action], 0, cx);
     true
 }

@@ -148,6 +148,7 @@ impl MediaBin {
                         }
                     }),
                 }
+                this.share_playlist(cx);
             });
         })
         .detach();

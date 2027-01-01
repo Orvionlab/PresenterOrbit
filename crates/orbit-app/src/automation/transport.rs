@@ -734,6 +734,23 @@ impl Transport {
                                         cx,
                                     );
                                 } else {
+                                    let live = &this.runtime.output.read(cx).live;
+                                    let id = &live[if layer == "music" {
+                                        "audioId"
+                                    } else {
+                                        "backgroundId"
+                                    }];
+                                    // Media of the slide itself has no position of its own.
+                                    if id.as_str().is_some_and(|id| !id.is_empty()) {
+                                        let value = if playing { "pause" } else { "play" };
+                                        let action =
+                                            json!({"type":"media","targetId":id,"value":value});
+                                        crate::cues::actions::share_action(
+                                            &this.runtime,
+                                            action,
+                                            cx,
+                                        );
+                                    }
                                     this.control(command(layer, action), cx);
                                 }
                             })),
