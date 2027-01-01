@@ -2869,7 +2869,22 @@ impl SlideCanvas {
         }
         match action {
             "new-slide" => self.insert_theme_slide(&self.slide_id.clone(), None, window, cx),
-            "new-theme" | "rename-theme" | "delete-theme" | "delete-object" => {
+            "delete-object" => {
+                if let Some(index) = self.selected {
+                    if self.slide["layers"]
+                        .get(index)
+                        .is_some_and(|layer| layer["locked"] != true)
+                    {
+                        let mut slide = (*self.slide).clone();
+                        if let Some(layers) = slide["layers"].as_array_mut() {
+                            layers.remove(index);
+                        }
+                        self.select_only(None);
+                        self.draft(slide, cx);
+                    }
+                }
+            }
+            "new-theme" | "rename-theme" => {
                 let initial = if action == "rename-theme" {
                     self.runtime
                         .content
@@ -3273,28 +3288,6 @@ impl SlideCanvas {
             }
             return;
         }
-        if action == "delete-object" {
-            self.editor.dialog = None;
-            if let Some(index) = self.selected {
-                if self.slide["layers"]
-                    .get(index)
-                    .is_some_and(|layer| layer["locked"] != true)
-                {
-                    let mut slide = (*self.slide).clone();
-                    if let Some(layers) = slide["layers"].as_array_mut() {
-                        layers.remove(index);
-                    }
-                    self.select_only(None);
-                    self.draft(slide, cx);
-                }
-            }
-            return;
-        }
-        if action.starts_with("delete-") {
-            self.editor.dialog = None;
-            self.delete_theme_document(self.theme_id.clone(), cx);
-            return;
-        }
         if name.is_empty() {
             self.status = cx.global::<Translator>().t("theme.gpui.nameRequired");
             cx.notify();
@@ -3416,8 +3409,6 @@ impl SlideCanvas {
                 "theme.fillType.videoInput"
             } else if action == "media-scale" {
                 "theme.mediaAction.editScale"
-            } else if action.starts_with("delete-") {
-                "common.delete"
             } else if action == "prop-auto-clear" {
                 "props.autoClear.title"
             } else if action == "new-theme" {
@@ -3486,9 +3477,7 @@ impl SlideCanvas {
                     .child(Scrollbar::vertical("theme-media-picker-scrollbar", &scroll)),
             );
         } else {
-            if action.starts_with("delete-") {
-                dialog = dialog.child(t.t("common.delete"));
-            } else if action == "prop-auto-clear" {
+            if action == "prop-auto-clear" {
                 let label = t.t("gpui.editor.autoClearSeconds");
                 dialog = dialog.close_on_enter(false).child(Field::new(
                     label.clone(),
@@ -3504,23 +3493,12 @@ impl SlideCanvas {
             }
             let weak = cx.weak_entity();
             dialog = dialog.footer(
-                ActionButton::new(
-                    "theme-dialog-submit",
-                    t.t(if action.starts_with("delete-") {
-                        "common.delete"
-                    } else {
-                        "common.done"
+                ActionButton::new("theme-dialog-submit", t.t("common.done"))
+                    .variant(ButtonVariant::Primary)
+                    .disabled(self.saving)
+                    .on_click(move |_, _, cx| {
+                        weak.update(cx, |view, cx| view.dialog_submit(cx)).ok();
                     }),
-                )
-                .variant(if action.starts_with("delete-") {
-                    ButtonVariant::Danger
-                } else {
-                    ButtonVariant::Primary
-                })
-                .disabled(self.saving)
-                .on_click(move |_, _, cx| {
-                    weak.update(cx, |view, cx| view.dialog_submit(cx)).ok();
-                }),
             );
         }
         Some(dialog.into_any_element())
