@@ -48,7 +48,8 @@ pub(super) fn render(
     {
         return Err("The preview cue content changed; refresh the presentation.".into());
     }
-    let (width, height) = size(slide, quality)?;
+    let theme = crate::authoring::slide_theme_ref(document, slide);
+    let (width, height) = size(slide, theme, quality)?;
     let scene = crate::Host::cue_preview_scene(
         document,
         general,
@@ -59,7 +60,7 @@ pub(super) fn render(
     crate::native_compositor::render_scene_still(&scene, width, height)
 }
 
-fn size(slide: &Value, quality: u32) -> Result<(usize, usize), String> {
+fn size(slide: &Value, theme: Option<&Value>, quality: u32) -> Result<(usize, usize), String> {
     for key in ["width", "height"] {
         if slide.get(key).is_some_and(|value| {
             value
@@ -69,8 +70,7 @@ fn size(slide: &Value, quality: u32) -> Result<(usize, usize), String> {
             return Err(format!("Slide preview {key} must be finite and positive."));
         }
     }
-    let scene = crate::scene::SceneSlide::from_value(slide)?;
-    let (width, height) = (scene.width, scene.height);
+    let (width, height) = crate::authoring::slide_size(slide, theme);
     let longest = f64::from(quality);
     let scale = longest / width.max(height);
     Ok((

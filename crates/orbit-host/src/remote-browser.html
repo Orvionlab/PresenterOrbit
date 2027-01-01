@@ -47,7 +47,9 @@ main>section,main>aside{min-height:0;overflow:auto;overscroll-behavior:contain}
 body[data-view=show] main{grid-template-columns:250px minmax(0,1fr) 330px}
 body[data-view=show] #media,body[data-view=show] #controls,body[data-view=live] main>:not(#live),body[data-view=media] main>:not(#media),body[data-view=controls] main>:not(#controls){display:none}
 
-#browser{background:var(--panel);border-right:1px solid var(--line)}
+#browser{display:grid;grid-template-rows:fit-content(40%) auto minmax(0,1fr);overflow:hidden;background:var(--panel);border-right:1px solid var(--line)}
+#browser .list{min-height:0;overflow:auto;overscroll-behavior:contain}
+#browser .tools{border-top:1px solid var(--line)}
 .tools{position:sticky;top:0;z-index:2;display:grid;gap:8px;padding:10px;background:inherit;border-bottom:1px solid var(--line)}
 .segments{display:flex}
 .segments button{flex:1;border-radius:0}
@@ -55,6 +57,7 @@ body[data-view=show] #media,body[data-view=show] #controls,body[data-view=live] 
 .segments button:last-child{border-radius:0 4px 4px 0;margin-left:-1px}
 .segments button[aria-pressed=true]{background:var(--selected);border-color:var(--selected);color:#fff}
 .list h3{padding:12px 12px 4px}
+.list .folder{padding:6px 12px 6px 27px;color:var(--muted)}
 .list h3.header{padding-top:8px;color:var(--text)}
 .list button{display:flex;align-items:center;gap:8px;width:100%;min-height:36px;padding:6px 12px;border:0;border-radius:0;background:none;text-align:left}
 .list button:hover{background:var(--hover)}
@@ -67,7 +70,7 @@ body[data-view=show] #media,body[data-view=show] #controls,body[data-view=live] 
 #slides .tools{display:flex;flex-wrap:wrap;align-items:center;background:var(--bg)}
 #slides-title{flex:1;min-width:0}
 #back{display:none}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(var(--thumb),100%),1fr));gap:10px;padding:10px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(var(--thumb),100%),1fr));gap:10px;padding:10px;align-items:start}
 .cue{position:relative;display:flex;flex-direction:column;padding:0;border:2px solid var(--line);background:var(--strong);text-align:left}
 .cue:hover{border-color:var(--border)}
 .cue.live{border-color:var(--live);box-shadow:none}
@@ -97,7 +100,8 @@ body[data-view=show] #media,body[data-view=show] #controls,body[data-view=live] 
 .step button{min-height:48px;font-weight:600}
 .notes{white-space:pre-line;padding:8px;background:var(--strong);border-left:3px solid var(--accent)}
 .words{white-space:pre-line;overflow-wrap:anywhere}
-body[data-view=show] #live .big,body[data-view=show] #now .pair figure:first-child{display:none}
+#now .picture{max-height:50vh}
+body[data-view=show] #now .pair{display:none}
 body[data-view=live] main{grid-template-columns:minmax(0,1fr)}
 body[data-view=live] #live{border:0;grid-template-columns:minmax(0,2fr) minmax(280px,1fr);padding:16px;gap:16px;align-items:start}
 body[data-view=live] #live .step button{min-height:72px;font-size:18px}
@@ -156,7 +160,7 @@ body[data-view=live] #live{grid-template-columns:minmax(0,1fr);padding:10px}
 <button id="clear-all" class="danger">Clear all</button>
 </header>
 <main>
-<section id="browser" aria-label="Library and playlists"><div class="tools"><div class="segments" id="kinds"></div><input id="filter" type="search" placeholder="Search" aria-label="Search presentations"></div><div id="list" class="list"></div></section>
+<section id="browser" aria-label="Library and playlists"><div id="lists" class="list"></div><div class="tools"><input id="filter" type="search" placeholder="Search" aria-label="Search presentations"></div><div id="list" class="list"></div></section>
 <section id="slides" aria-label="Slides"><div class="tools"><button id="back" aria-label="Back to the list">‹</button><h2 id="slides-title" class="ellipsis"></h2><div class="row options" id="options"></div></div><div id="cues"></div></section>
 <aside id="live" aria-label="Live"><div id="program"></div><div id="now"></div></aside>
 <section id="media" aria-label="Media"><div id="transport" class="pair"></div><div id="bins"></div></section>
@@ -171,7 +175,7 @@ const drafts = {}, built = {}, macros = [];
 const layers = {slide: 'Slide', media: 'Media', videoInput: 'Video input', props: 'Props', messages: 'Messages', announcements: 'Announcements', music: 'Audio'};
 const store = (key, value) => { try { if (value === undefined) return localStorage.getItem(`orbit-${key}`); localStorage.setItem(`orbit-${key}`, value); } catch { return null; } };
 let S = null, connected = false, clockOffset = 0, clocks = {}, dragging = null, output = null, toastTimer;
-let kind = store('kind') || 'library', picked = null, layout = store('layout') || 'grid';
+let chosen = null, picked = null, layout = store('layout') || 'grid';
 
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
@@ -232,10 +236,12 @@ function loadPictures() {
     image.src = image.dataset.src;
   }
 }
-function frame(source, words = '') {
+function frame(source, words = '', size = null) {
   const image = el('img', {alt: '', decoding: 'async', data: {src: source}});
   seen.observe(image);
-  return el('div', {className: 'picture'}, el('span', {textContent: words}), image);
+  const node = el('div', {className: 'picture'}, el('span', {textContent: words}), image);
+  if (size) node.style.aspectRatio = `${size.width}/${size.height}`;
+  return node;
 }
 const time = seconds => { const whole = Math.floor(Math.abs(seconds)), hours = Math.floor(whole / 3600); return `${seconds < 0 ? '-' : ''}${hours ? `${hours}:${String(Math.floor(whole / 60) % 60).padStart(2, '0')}` : Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`; };
 
@@ -315,17 +321,37 @@ function liveTarget() {
   return found && {kind: 'library', list: found.library.id, id: live.id, arrangement: live.arrangementId};
 }
 const same = (a, b) => Boolean(a && b) && a.kind === b.kind && a.list === b.list && a.id === b.id;
-function pick(target) { picked = target; document.body.dataset.open = ''; $('slides').scrollTop = 0; render(); }
+function pick(target) { picked = target; chosen = {kind: target.kind, list: target.list}; document.body.dataset.open = ''; $('slides').scrollTop = 0; render(); }
 function renderList() {
   const words = $('filter').value.trim().toLowerCase(), matches = name => !words || String(name ?? '').toLowerCase().includes(words);
-  pane('kinds', kind, () => [['library', 'Library'], ['playlist', 'Playlists']].map(([id, name]) => button(name, () => { kind = id; store('kind', id); render(); }, {ariaPressed: String(kind === id), data: {key: id}})));
-  const live = liveTarget();
+  const live = liveTarget(), playlists = S.playlists ?? [], tree = [], known = new Set(playlists.map(list => list.id));
+  const branch = (parent, depth) => { for (const list of playlists) { if ((known.has(list.modern?.parentId) ? list.modern.parentId : null) === parent) { tree.push([list, depth]); branch(list.id, depth + 1); } } };
+  branch(null, 0);
+  const playable = tree.map(([list]) => list).filter(list => list.modern?.type !== 'folder');
+  const lists = kind => kind === 'library' ? S.libraries ?? [] : playable;
+  if (!lists(chosen?.kind).some(list => list.id === chosen?.list)) {
+    const first = lists('library')[0] ?? playable[0];
+    chosen = first ? {kind: lists('library').length ? 'library' : 'playlist', list: first.id} : null;
+  }
+  const entry = (kind, list, depth = 0) => {
+    const node = list.modern?.type === 'folder' ? el('div', {className: 'folder ellipsis', textContent: list.title})
+      : button('', () => { chosen = {kind, list: list.id}; $('filter').value = ''; $('list').scrollTop = 0; render(); }, {className: live?.kind === kind && live.list === list.id ? 'live' : '', ariaCurrent: String(chosen.kind === kind && chosen.list === list.id), data: {key: `${kind}/${list.id}`}});
+    if (node.tagName === 'BUTTON') node.append(el('span', {className: 'ellipsis', textContent: list.title}));
+    if (depth) node.style.paddingLeft = `${(node.tagName === 'BUTTON' ? 12 : 27) + depth * 18}px`;
+    return node;
+  };
+  pane('lists', [chosen, live?.kind, live?.list, lists('library').map(list => [list.id, list.title]), tree.map(([list, depth]) => [list.id, list.title, list.modern?.type, depth])], () => [
+    el('h3', {textContent: 'Library'}), lists('library').map(list => entry('library', list)),
+    tree.length ? el('h3', {textContent: 'Playlists'}) : null, tree.map(([list, depth]) => entry('playlist', list, depth)),
+  ]);
+  const kind = chosen?.kind;
   const row = target => button('', () => pick(target), {className: same(target, live) ? 'live' : '', ariaCurrent: String(same(target, picked)), data: {key: `${target.list}/${target.id}`}});
-  const rows = kind === 'library'
-    ? (S.libraries ?? []).map(list => ({list, items: list.presentations.filter(item => matches(item.title))}))
-    : (S.playlists ?? []).filter(list => list.modern?.type !== 'folder').map(list => ({list, items: (list.modern?.items ?? []).filter(item => item.type === 'header' ? !words : item.presentationId && matches(item.title))}));
+  // Searching looks through every list of the chosen kind.
+  const rows = lists(kind).filter(list => words || list.id === chosen?.list).map(list => ({list, items: kind === 'library'
+    ? list.presentations.filter(item => matches(item.title))
+    : (list.modern?.items ?? []).filter(item => item.type === 'header' ? !words : item.presentationId && matches(item.title))}));
   pane('list', [kind, live, picked, rows.map(({list, items}) => [list.id, list.title, items.map(item => [item.id, item.title, item.type, item.arrangementTitle])])], () => {
-    const shown = rows.filter(({items}) => items.length || !words).map(({list, items}) => [el('h3', {textContent: list.title}), items.map(item => {
+    const shown = rows.filter(({items}) => items.length || !words).map(({list, items}) => [words ? el('h3', {textContent: list.title}) : null, items.map(item => {
       if (item.type === 'header') return el('h3', {className: 'header', textContent: item.title});
       const node = row({kind, list: list.id, id: item.id});
       node.append(el('span', {className: 'ellipsis', textContent: item.title + (item.arrangementTitle ? ` · ${item.arrangementTitle}` : '')}));
@@ -335,6 +361,7 @@ function renderList() {
   });
 }
 const progress = () => { const builds = S.currentSlide?.builds; return builds?.total ? `Build ${builds.shown} of ${builds.total}` : ''; };
+const slideSize = (presentation, slide) => details(presentation)?.slides.find(entry => entry.id === slide)?.size;
 const details = id => allPresentations().find(({item}) => item.id === id)?.item.modern;
 function renderSlides() {
   const now = selection();
@@ -346,18 +373,18 @@ function renderSlides() {
   ]);
   $('cues').className = layout === 'list' ? 'textlist' : '';
   const source = now && details(now.presentation), styles = new Map();
-  const builds = new Map(source?.slides?.map(slide => [slide.id, slide.builds]));
+  const builds = new Map(source?.slides?.map(slide => [slide.id, slide.builds])), sizes = new Map(source?.slides?.map(slide => [slide.id, slide.size]));
   for (const slide of source?.slides ?? []) {
     const setting = source.groupSettings?.find(entry => entry.id === slide.groupId || (slide.groupName && entry.name === slide.groupName));
     styles.set(slide.id, [slide.groupName || setting?.name || '', slide.groupColor || setting?.color || '']);
   }
-  pane('cues', [S.workspaceRevision, now?.cue, now?.slides, [...styles.values()], [...builds.values()]], () => {
+  pane('cues', [S.workspaceRevision, now?.cue, now?.slides, [...styles.values()], [...builds.values()], [...sizes.values()]], () => {
     if (!now) return el('p', {className: 'empty', textContent: 'Choose a presentation'});
     return el('div', {className: 'grid'}, now.slides.map(slide => {
       const [group, color] = styles.get(slide.id) ?? ['', ''], dark = /^#[0-9a-f]{6}$/i.test(color) && [1, 3, 5].reduce((sum, at, index) => sum + parseInt(color.slice(at, at + 2), 16) * [.299, .587, .114][index], 0) < 150;
       const caption = el('span', {className: 'caption'}, el('b', {textContent: slide.index}), el('span', {className: 'ellipsis', textContent: [group, slide.title].filter(Boolean).join(' · ')}));
       if (/^#[0-9a-f]{6}$/i.test(color)) { caption.style.background = color; caption.style.color = dark ? '#fff' : '#050607'; }
-      const preview = frame(picture('slide', {presentation: now.presentation, slide: slide.id}, 480), slide.text ?? '');
+      const preview = frame(picture('slide', {presentation: now.presentation, slide: slide.id}, 480), slide.text ?? '', sizes.get(slide.id));
       const dots = builds.get(slide.id) ? el('div', {className: 'dots', title: `${builds.get(slide.id)} builds`}, Array.from({length: builds.get(slide.id)}, () => el('i'))) : null;
       return el('button', {type: 'button', className: 'cue', disabled: slide.disabled, ariaLabel: `${slide.index}. ${group || slide.title || ''} ${slide.text ?? ''}`, data: {slide: slide.id, instance: slide.cueInstanceId ?? '', key: `${slide.id}/${slide.cueInstanceId ?? ''}`},
         onclick: () => send({...now.cue, slideId: slide.id, cueInstanceId: slide.cueInstanceId ?? null, advanceBuilds: true})},
@@ -389,7 +416,7 @@ function renderLive() {
   const live = S.presentation;
   pane('now', [live?.id, live?.title, live?.slideIndex, live?.slideCount, live?.playlistEntryId, S.currentSlide, S.nextSlide, S.workspaceRevision, active(), timers().map(timer => timer.id)], () => {
     const show = (name, slide, props) => el('figure', {}, el('figcaption', {}, el('h3', {textContent: name}), el('span', {className: 'muted ellipsis', textContent: slide?.title ?? ''})),
-      slide ? el(props ? 'button' : 'div', {...props, className: props ? 'cue' : ''}, frame(picture('slide', {presentation: live.id, slide: slide.id}, 480), slide.text)) : el('p', {className: 'muted', textContent: name === 'Next' && live ? 'End of the presentation' : 'Nothing is live'}),
+      slide ? el(props ? 'button' : 'div', {...props, className: props ? 'cue' : ''}, frame(picture('slide', {presentation: live.id, slide: slide.id}, 480), slide.text, slideSize(live.id, slide.id))) : el('p', {className: 'muted', textContent: name === 'Next' && live ? 'End of the presentation' : 'Nothing is live'}),
       slide?.text ? el('p', {className: 'words big', textContent: slide.text}) : null);
     return [
       live ? el('p', {className: 'muted', textContent: [live.title, `${live.slideIndex ?? '–'} of ${live.slideCount}`, progress()].filter(Boolean).join(' · ')}) : null,
@@ -550,10 +577,10 @@ function accept(status) {
   if (!connected) load = Date.now();
   status.workspaceRevision = `${load}-${status.workspaceRevision ?? 0}`;
   S = status; clockOffset = status.serverTimeMs - Date.now(); connected = true;
-  if (workspace !== status.workspacePath) { picked = null; for (const key of Object.keys(drafts)) delete drafts[key]; }
+  if (workspace !== status.workspacePath) { picked = chosen = null; for (const key of Object.keys(drafts)) delete drafts[key]; }
   // The slides follow the live presentation until someone looks at another one.
   const live = liveTarget();
-  if (live && (!picked || (same(picked, was) && !same(live, was)))) { picked = live; if (!was) { kind = live.kind; } }
+  if (live && (!picked || (same(picked, was) && !same(live, was)))) { picked = live; if (!was) chosen = {kind: live.kind, list: live.list}; }
   if (!picked) { const first = allPresentations()[0]; if (first) picked = {kind: 'library', list: first.library.id, id: first.item.id}; }
   $('dot').className = status.controlsError ? 'bad' : 'ok';
   $('connection').textContent = status.controlsError || (status.workspacePath ? S.currentSlide ? [`Slide ${S.presentation?.slideIndex ?? '–'} of ${S.presentation?.slideCount ?? '–'}`, progress()].filter(Boolean).join(' · ') : 'Connected' : 'No active workspace');

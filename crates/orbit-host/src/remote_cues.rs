@@ -193,6 +193,10 @@ fn modern_presentation_source(
                             .unwrap_or_default()
                             .to_string()
                     });
+            let (width, height) = crate::authoring::slide_size(
+                slide,
+                crate::authoring::slide_theme_from_document(&workspace["themes"], slide),
+            );
             serde_json::json!({
                 "id": slide.get("id"),
                 "groupSourceId": group_source_id,
@@ -204,7 +208,7 @@ fn modern_presentation_source(
                 "enabled": slide.get("disabled").and_then(Value::as_bool) != Some(true),
                 "label": slide.get("label"),
                 "notes": slide.get("notes"),
-                "size": { "width": slide.get("width"), "height": slide.get("height") },
+                "size": { "width": width, "height": height },
                 "text": slide.get("content"),
                 "builds": crate::slide_build_steps(slide, None).len()
             })
