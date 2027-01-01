@@ -23,6 +23,7 @@ jobs:
     runs-on: ubuntu-24.04
     environment: release
     outputs:
+      upload_symbols: ${{ steps.sentry.outputs.enabled }}
       tag: ${{ steps.plan.outputs.tag }}
       sha: ${{ steps.plan.outputs.sha }}
       reuse: ${{ steps.plan.outputs.reuse }}
@@ -43,6 +44,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PACKAGE_RUN_ID: ${{ inputs.package_run_id }}
+      - name: Check Sentry debug upload configuration
+        id: sentry
+        if: vars.PRESENTER_ORBIT_SENTRY_DSN != ''
+        env:
+          CONFIGURED: ${{ secrets.SENTRY_AUTH_TOKEN != '' && vars.SENTRY_ORG != '' && vars.SENTRY_PROJECT != '' }}
+        run: |
+          echo "enabled=$CONFIGURED" >> "$GITHUB_OUTPUT"
+          if [ "$CONFIGURED" != true ]; then
+            echo "::warning::Debug symbols will not be uploaded. Configure the SENTRY_AUTH_TOKEN secret and SENTRY_ORG and SENTRY_PROJECT variables in the release environment."
+          fi
       - name: Validate tag and signing configuration
         if: steps.plan.outputs.windows == 'true' || steps.plan.outputs.targets != '[]'
         run: GITHUB_REF="refs/tags/$TAG" node scripts/publish-gpui-release.mts --check
@@ -133,7 +144,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       - name: Upload debug symbols for error reports
-        if: vars.PRESENTER_ORBIT_SENTRY_DSN != ''
+        if: needs.check.outputs.upload_symbols == 'true'
         # Without symbols the reports lack line numbers; that must not hold back a release.
         continue-on-error: true
         run: npx --yes @sentry/cli@3.8.4 debug-files upload dist/gpui/symbols
@@ -218,7 +229,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       - name: Upload debug symbols for error reports
-        if: vars.PRESENTER_ORBIT_SENTRY_DSN != ''
+        if: needs.check.outputs.upload_symbols == 'true'
         # Without symbols the reports lack line numbers; that must not hold back a release.
         continue-on-error: true
         run: npx --yes @sentry/cli@3.8.4 debug-files upload dist/gpui/symbols
