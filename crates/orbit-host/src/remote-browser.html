@@ -338,27 +338,8 @@ function neighbour(step) {
 function openItem(step) {
   const target = neighbour(step);
   if (!target) return;
-  pick(target); showPicked(); askedAt = Date.now();
-  void send({command: 'focus', ...(target.kind === 'playlist' ? {playlistId: target.list, playlistEntryId: target.id} : {libraryId: target.list, presentationId: target.id})});
-}
-const showPicked = () => document.querySelectorAll('#browser [aria-current=true]').forEach(node => node.scrollIntoView({block: 'nearest'}));
-// What the operator has selected in Orbit. The page opens it whenever that changes; looking around on the page leaves Orbit alone.
-let followed = null, askedAt = 0;
-function followOrbit() {
-  const focus = S.focusedPresentation, playlist = S.focusedPlaylistId, key = JSON.stringify([playlist, focus]);
-  if (key === followed) return false;
-  const kind = playlist ? 'playlist' : 'library', list = (playlist ? S.playlists : S.libraries)?.find(entry => entry.id === (playlist ?? focus?.libraryId));
-  const id = playlist ? focus?.playlistEntryId : focus?.id, known = (list?.entries ?? list?.presentations)?.some(entry => entry.id === id);
-  const target = {kind, list: list?.id, id};
-  // Orbit still has to catch up with the items asked for here.
-  if (Date.now() - askedAt < 1500 && !same(target, picked)) return false;
-  followed = key;
-  if (!list || same(target, picked)) return false;
-  chosen = {kind, list: list.id};
-  const parents = new Set();
-  for (let id = list.modern?.parentId; id && !parents.has(id); id = S.playlists.find(entry => entry.id === id)?.modern.parentId) { parents.add(id); folded.delete(id); }
-  if (known) { picked = target; $('slides').scrollTop = 0; }
-  return true;
+  pick(target);
+  document.querySelector('#list [aria-current=true]')?.scrollIntoView({block: 'nearest'});
 }
 function renderList() {
   const words = $('filter').value.trim().toLowerCase(), matches = name => !words || String(name ?? '').toLowerCase().includes(words);
@@ -388,10 +369,12 @@ function renderList() {
   // Searching looks through every list of the chosen kind.
   const rows = lists(kind).filter(list => words || list.id === chosen?.list).map(list => ({list, items: kind === 'library'
     ? list.presentations.filter(item => matches(item.title))
-    : (list.modern?.items ?? []).filter(item => item.type === 'header' ? !words : item.presentationId && matches(item.title))}));
+    : (list.modern?.items ?? []).filter(item => item.type === 'header' ? !words : matches(item.title ?? ''))}));
   pane('list', [kind, live, picked, rows.map(({list, items}) => [list.id, list.title, items.map(item => [item.id, item.title, item.type, item.arrangementTitle])])], () => {
     const shown = rows.filter(({items}) => items.length || !words).map(({list, items}) => [words ? el('h3', {textContent: list.title}) : null, items.map(item => {
       if (item.type === 'header') return el('h3', {className: 'header', textContent: item.title});
+      // An unlinked placeholder keeps its place in the list, as it does in Orbit.
+      if (kind === 'playlist' && !item.presentationId) return button(item.title || 'Placeholder', null, {disabled: true});
       const node = row({kind, list: list.id, id: item.id});
       node.append(el('span', {className: 'ellipsis', textContent: item.title + (item.arrangementTitle ? ` · ${item.arrangementTitle}` : '')}));
       return node;
@@ -617,16 +600,14 @@ function accept(status) {
   if (!connected) load = Date.now();
   status.workspaceRevision = `${load}-${status.workspaceRevision ?? 0}`;
   S = status; clockOffset = status.serverTimeMs - Date.now(); connected = true;
-  if (workspace !== status.workspacePath) { picked = chosen = followed = null; for (const key of Object.keys(drafts)) delete drafts[key]; }
-  // The slides follow the live presentation until someone looks at another one.
+  if (workspace !== status.workspacePath) { picked = chosen = null; for (const key of Object.keys(drafts)) delete drafts[key]; }
+  // The slides follow the live presentation within its list, until someone looks at another one.
   const live = liveTarget();
-  if (live && (!picked || (same(picked, was) && !same(live, was)))) { picked = live; if (!was) chosen = {kind: live.kind, list: live.list}; }
+  if (live && (!picked || (same(picked, was) && !same(live, was) && live.kind === was.kind && live.list === was.list))) { picked = live; if (!was) chosen = {kind: live.kind, list: live.list}; }
   if (!picked) { const first = allPresentations()[0]; if (first) picked = {kind: 'library', list: first.library.id, id: first.item.id}; }
   $('dot').className = status.controlsError ? 'bad' : 'ok';
   $('connection').textContent = status.controlsError || (status.workspacePath ? S.currentSlide ? [`Slide ${S.presentation?.slideIndex ?? '–'} of ${S.presentation?.slideCount ?? '–'}`, progress()].filter(Boolean).join(' · ') : 'Connected' : 'No active workspace');
-  const moved = followOrbit();
   render();
-  if (moved) showPicked();
   showOutput();
 }
 function lost(text) { connected = false; $('dot').className = 'bad'; $('connection').textContent = text; showOutput(); }

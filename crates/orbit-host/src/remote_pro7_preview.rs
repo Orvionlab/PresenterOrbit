@@ -19,7 +19,8 @@ pub(super) fn render(
             .and_then(|entries| {
                 entries.iter().find(|entry| {
                     entry["id"] == cue["playlistEntryId"]
-                        && entry["itemId"] == cue["presentationId"]
+                        && crate::remote_cues::entry_presentation_id(entry)
+                            == cue["presentationId"].as_str()
                 })
             })
             .ok_or("The preview playlist occurrence is unavailable.")?;

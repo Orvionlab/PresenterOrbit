@@ -465,8 +465,7 @@ fn validate_target_context(
             .ok_or("Playlist items are unavailable.")?;
         let mut entries = entries.iter().filter(|entry| {
             entry.get("id").and_then(Value::as_str) == Some(entry_id)
-                && entry.get("type").and_then(Value::as_str) == Some("presentation")
-                && entry.get("itemId").and_then(Value::as_str) == Some(item_id)
+                && crate::remote_cues::entry_presentation_id(entry) == Some(item_id)
         });
         let entry = entries
             .next()

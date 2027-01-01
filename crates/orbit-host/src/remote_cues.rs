@@ -120,6 +120,15 @@ pub(crate) fn entry_cues(
     }))
 }
 
+/// The presentation a playlist entry opens: its own, or the one a placeholder is linked to.
+pub(crate) fn entry_presentation_id(entry: &Value) -> Option<&str> {
+    match entry["type"].as_str()? {
+        "presentation" => entry["itemId"].as_str(),
+        "placeholder" => entry["linkedItemId"].as_str().filter(|id| !id.is_empty()),
+        _ => None,
+    }
+}
+
 pub(crate) fn playlist_catalog(
     workspace: &(impl crate::WorkspaceRead + ?Sized),
 ) -> Result<Value, String> {
@@ -136,14 +145,14 @@ pub(crate) fn playlist_catalog(
             .ok_or("Playlist items must be an array.")?;
         let mut summaries = Vec::new();
         for entry in playlist_items {
-            if entry["type"] != "presentation" {
+            let Some(item_id) = entry_presentation_id(entry) else {
                 continue;
-            }
+            };
             let id = entry["id"]
                 .as_str()
                 .ok_or("Playlist entry identity is required.")?;
             // A missing presentation is exposed as a placeholder in the modern catalog.
-            let Some(item) = items.iter().find(|item| item["id"] == entry["itemId"]) else {
+            let Some(item) = items.iter().find(|item| item["id"] == item_id) else {
                 continue;
             };
             let selected = playlist_entry_item(item, entry["arrangementId"].as_str());
@@ -260,15 +269,12 @@ fn modern_playlist_items(
     entries
         .iter()
         .map(|entry| {
-            let item = if entry["type"] == "presentation" {
-                presentations.iter().find(|item| item["id"] == entry["itemId"])
-            } else {
-                None
-            };
-            let kind = if entry["type"] == "presentation" && item.is_none() {
-                serde_json::json!("placeholder")
-            } else {
-                entry["type"].clone()
+            let item = entry_presentation_id(entry)
+                .and_then(|id| presentations.iter().find(|item| item["id"] == id));
+            let kind = match entry["type"].as_str() {
+                Some("presentation" | "placeholder") if item.is_some() => "presentation".into(),
+                Some("presentation") => "placeholder".into(),
+                _ => entry["type"].clone(),
             };
             Ok(serde_json::json!({
                 "id": entry.get("id"),
@@ -335,12 +341,7 @@ fn select_playlist_entry(
         .as_array()
         .and_then(|items| {
             items.iter().find(|entry| {
-                entry["id"] == payload["playlistEntryId"]
-                    && (entry["type"] == "presentation"
-                        || (entry["type"] == "placeholder"
-                            && entry["linkedItemId"]
-                                .as_str()
-                                .is_some_and(|id| !id.is_empty())))
+                entry["id"] == payload["playlistEntryId"] && entry_presentation_id(entry).is_some()
             })
         })
         .ok_or("Playlist occurrence is unavailable.")?;

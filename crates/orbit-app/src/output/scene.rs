@@ -269,7 +269,6 @@ struct SceneInput {
     libraries: Vec<Library>,
     playlists: Vec<Playlist>,
     focused: String,
-    focused_library: String,
     focused_playlist: String,
     focused_index: Option<usize>,
     pattern_target: String,
@@ -626,7 +625,7 @@ impl SceneInput {
                 self.focused_index
                     .and_then(|index| playlist.entries.get(index))
             })
-            .filter(|entry| entry.item_id == self.focused);
+            .filter(|entry| entry.linked_document() == Some(self.focused.as_str()));
         scene.insert(
             "focusedPlaylistId".into(),
             if self.focused_playlist.is_empty() {
@@ -636,7 +635,7 @@ impl SceneInput {
             },
         );
         scene.insert("focusedPresentation".into(), if self.items.contains(&self.focused) {
-            json!({ "id": self.focused, "libraryId": self.focused_library, "playlistId": playlist.map(|playlist| &playlist.id),
+            json!({ "id": self.focused, "playlistId": playlist.map(|playlist| &playlist.id),
                 "playlistEntryId": entry.map(|entry| &entry.id), "arrangementId": entry.map(|entry| &entry.arrangement_id) })
         } else { Value::Null });
         // A program snapshot is pinned only while both of its IDs still match the live pointers.
@@ -848,7 +847,6 @@ pub fn sync(runtime: &Runtime, cx: &mut App) {
         libraries: content.libraries.clone(),
         playlists: content.playlists.clone(),
         focused: ui.selected_library_item_id.clone(),
-        focused_library: ui.selected_library_id.clone(),
         focused_playlist: ui.selected_playlist_id.clone(),
         focused_index: index,
         pattern_target: output.pattern_target.clone(),

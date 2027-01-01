@@ -636,12 +636,11 @@ pub fn navigate_document_item(content: &Content, ui: &mut Ui, direction: i32) ->
             .entries
             .iter()
             .enumerate()
-            .filter(|(_, entry)| {
-                entry.kind == EntryKind::Presentation
-                    && entry.raw["hidden"] != true
-                    && content.items.contains(&entry.item_id)
+            .filter(|(_, entry)| entry.raw["hidden"] != true)
+            .filter_map(|(index, entry)| {
+                let id = entry.linked_document()?;
+                content.items.contains(id).then(|| (id.to_string(), index))
             })
-            .map(|(index, entry)| (entry.item_id.clone(), index))
             .collect(),
         None => content
             .library(&ui.selected_library_id)
@@ -677,7 +676,10 @@ pub fn navigate_document_item(content: &Content, ui: &mut Ui, direction: i32) ->
     let (id, index) = &rows[next];
     ui.selected_library_item_id = id.clone();
     ui.selected_documents = vec![Selected {
-        item_id: id.clone(),
+        item_id: in_playlist
+            .map(|playlist| &playlist.entries[*index])
+            .filter(|entry| entry.kind == EntryKind::Placeholder)
+            .map_or_else(|| id.clone(), |entry| entry.id.clone()),
         index: in_playlist.map(|_| *index),
     }];
     let source = if in_playlist.is_some() {
