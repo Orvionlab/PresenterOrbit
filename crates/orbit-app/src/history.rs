@@ -1,7 +1,11 @@
 //! Undo, Redo and the History window. The host keeps the changes of the open workspace
 //! (`orbit-host/src/workspace_history.rs`); this lists them and takes them back.
 
-use gpui::{div, prelude::*, App, Context, FontWeight, ScrollHandle, SharedString, Task, Window};
+use chrono::{DateTime, FixedOffset, Local};
+use gpui::{
+    div, list, prelude::*, px, App, Context, FontWeight, ListAlignment, ListState, SharedString,
+    Task, Window,
+};
 use orbit_ui::controls::{
     list_row_without_hover, ActionButton, ButtonVariant, EmptyState, Scrollbar,
 };
@@ -131,15 +135,47 @@ fn describe(entry: &Value, t: Translator) -> (String, String) {
     (name, format!("{kind} · {}", parts.join(" · ")))
 }
 
+/// One line of the window: a day, or a change by its place in `entries`.
+enum Row {
+    Day(String),
+    Change(usize),
+}
+
+fn local_time(entry: &Value) -> Option<DateTime<FixedOffset>> {
+    DateTime::parse_from_rfc3339(entry["at"].as_str()?).ok()
+}
+
+fn rows(entries: &[Value], t: Translator) -> Vec<Row> {
+    let today = Local::now().date_naive();
+    let mut rows = Vec::new();
+    let mut shown = None;
+    for (index, entry) in entries.iter().enumerate() {
+        let day = local_time(entry).map(|at| at.date_naive());
+        if let Some(day) = day.filter(|day| shown != Some(*day)) {
+            shown = Some(day);
+            rows.push(Row::Day(if day == today {
+                t.t("history.today")
+            } else if today.pred_opt() == Some(day) {
+                t.t("history.yesterday")
+            } else {
+                day.format("%d-%m-%Y").to_string()
+            }));
+        }
+        rows.push(Row::Change(index));
+    }
+    rows
+}
+
 pub struct HistoryView {
     runtime: Runtime,
     entries: Vec<Value>,
+    rows: Vec<Row>,
     error: Option<String>,
     /// The result of the last button pressed here.
     message: String,
     /// Drops the answer of an older request.
     request: u64,
-    scroll: ScrollHandle,
+    scroll: ListState,
 }
 
 impl HistoryView {
@@ -153,10 +189,11 @@ impl HistoryView {
         Self {
             runtime,
             entries: Vec::new(),
+            rows: Vec::new(),
             error: None,
             message: String::new(),
             request: 0,
-            scroll: ScrollHandle::new(),
+            scroll: ListState::new(0, ListAlignment::Top, px(300.)),
         }
     }
 
@@ -185,6 +222,11 @@ impl HistoryView {
                             Value::Array(entries) => entries,
                             _ => Vec::new(),
                         };
+                        let rows = rows(&view.entries, *cx.global::<Translator>());
+                        if rows.len() != view.rows.len() {
+                            view.scroll.reset(rows.len());
+                        }
+                        view.rows = rows;
                     }
                     Err(error) => view.error = Some(error),
                 }
@@ -195,19 +237,32 @@ impl HistoryView {
         .detach();
     }
 
-    fn row(
-        &self,
-        index: usize,
-        entry: &Value,
-        t: Translator,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
+    fn row(&self, row: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = *cx.theme();
+        let t = *cx.global::<Translator>();
+        let index = match self.rows.get(row) {
+            Some(Row::Change(index)) => *index,
+            Some(Row::Day(day)) => {
+                return div()
+                    .w_full()
+                    .px(theme.metrics.space_sm)
+                    .py(theme.metrics.space_xs)
+                    .bg(theme.colors.panel_bg)
+                    .text_size(theme.metrics.font_sm)
+                    .text_color(theme.colors.text_muted)
+                    .child(day.clone())
+                    .into_any_element()
+            }
+            None => return div().into_any_element(),
+        };
+        let entry = &self.entries[index];
         let undone = entry["undone"] == true;
         let id = entry["id"].as_u64();
         let blocked = entry["blocked"].as_str();
         let (name, mut detail) = describe(entry, t);
-        detail = format!("{detail} · {}", entry["time"].as_str().unwrap_or_default());
+        if let Some(at) = local_time(entry) {
+            detail = format!("{detail} · {}", at.format("%H:%M:%S"));
+        }
         // An undone change can only wait for the ones before it, which needs no reason.
         if let Some(reason) = blocked.filter(|reason| !undone || *reason != "changed") {
             detail = format!("{detail} · {}", t.t(&format!("history.blocked.{reason}")));
@@ -279,12 +334,6 @@ impl Render for HistoryView {
         if self.entries.is_empty() {
             return EmptyState::new(t.t("history.empty")).into_any_element();
         }
-        let rows: Vec<_> = self
-            .entries
-            .iter()
-            .enumerate()
-            .map(|(index, entry)| self.row(index, entry, t, cx))
-            .collect();
         let message = self.message.clone();
         div()
             .size_full()
@@ -299,14 +348,11 @@ impl Render for HistoryView {
                     .min_h_0()
                     .pr(theme.metrics.scrollbar_width())
                     .child(
-                        div()
-                            .id("history-list")
-                            .flex()
-                            .flex_col()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll)
-                            .children(rows),
+                        list(
+                            self.scroll.clone(),
+                            cx.processor(|view, row, _, cx| view.row(row, cx)),
+                        )
+                        .size_full(),
                     )
                     .child(Scrollbar::vertical("history-scroll", &self.scroll)),
             )

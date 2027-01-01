@@ -13279,9 +13279,17 @@
   "@history.title": {
     "description": "Title of the window that lists recent changes."
   },
-  "history.empty": "No changes since this workspace was opened.",
+  "history.empty": "No changes in the past 30 days.",
   "@history.empty": {
     "description": "Shown in the History window when nothing was changed."
+  },
+  "history.today": "Today",
+  "@history.today": {
+    "description": "Day heading in the History window."
+  },
+  "history.yesterday": "Yesterday",
+  "@history.yesterday": {
+    "description": "Day heading in the History window."
   },
   "history.undo": "Undo",
   "@history.undo": {
@@ -13351,7 +13359,7 @@
   "@history.itemsChanged": {
     "description": "Number of edited items in a playlist or other list."
   },
-  "history.blocked.empty.undo": "Nothing to undo.",
+  "history.blocked.empty.undo": "Nothing to undo since the app was opened.",
   "@history.blocked.empty.undo": {
     "description": "Status when Undo has no change to take back."
   },

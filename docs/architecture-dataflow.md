@@ -570,7 +570,8 @@ state in memory.
 
 Every workspace save ends in `WorkspaceIoState::advance_revision`, which records the changed records in `crates/orbit-host/src/workspace_history.rs`. Undo, Redo and the History window (Edit > History) use this list.
 
-- It holds the last 100 changes of the open workspace in memory. Opening another workspace or closing the app ends it.
+- Each workspace has its own database under `History/` in the application data folder, named after the hash of the workspace path. It keeps 30 days, up to 200 MB of compressed versions; the oldest changes go first. Each version of a record is stored once, by hash. The database is opened on the first change or request, so the output process never touches it. Deleting a workspace deletes its history.
+- Undo and Redo without a chosen change only cover what happened since the app started. The History window can take back older changes.
 - It covers the content in `KEYS`. Screens, inputs, devices, trigger bindings, key mappings, settings, the live stage message and changes received from a collaborator are not recorded.
 - Edits of the same records within 3 seconds of each other become one change, up to 30 seconds. Added, removed or moved slides and items stay separate changes.
 - A change that exactly takes back the previous one marks that one as undone. A new change drops the undone ones.

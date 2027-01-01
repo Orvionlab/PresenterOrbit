@@ -164,9 +164,10 @@ impl WorkspaceIoState {
         *revision
     }
 
-    pub(crate) fn activate(&mut self, path: &Path) -> u64 {
+    /// `history` is the folder of the change histories.
+    pub(crate) fn activate(&mut self, path: &Path, history: PathBuf) -> u64 {
         self.active_path = Some(path.to_path_buf());
-        self.history.open(path);
+        self.history.open(path, history);
         self.revision(path)
     }
 

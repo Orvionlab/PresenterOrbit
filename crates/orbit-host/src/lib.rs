@@ -912,7 +912,7 @@ fn get_settings(app: &Host, state: &AppState, workspace_override: bool) -> Resul
                 .ok_or_else(|| "Settings revision is unavailable.".to_string())?;
             settings["presenterOrbitWorkspaces"] = saved["presenterOrbitWorkspaces"].clone();
         }
-        workspace_io.activate(&workspace_path);
+        workspace_io.activate(&workspace_path, history_folder(app)?);
         *state
             .active_workspace
             .lock()
@@ -2449,7 +2449,7 @@ fn load_workspace(
     let effective_screen_config = effective_workspace_screens(&workspace, &settings);
     capture_commands::stop_capture(state)?;
     native_ticker::clear()?;
-    let revision = workspace_io.activate(&path);
+    let revision = workspace_io.activate(&path, history_folder(app)?);
     remote_controls::prime_workspace_cache(&path, revision)?;
     state
         .network_link
@@ -10068,6 +10068,14 @@ fn duplicate_orbit_workspace(
     )
 }
 
+/// Where the change histories of the workspaces on this computer are kept.
+fn history_folder(app: &Host) -> Result<PathBuf, String> {
+    app.path()
+        .app_data_dir()
+        .map(|folder| folder.join("History"))
+        .map_err(|error| error.to_string())
+}
+
 fn delete_orbit_workspace(app: &Host, state: &AppState, path: String) -> Result<Value, String> {
     update_orbit_workspace_registry(app, state, |registry, active| {
         workspace_registry::forget(registry, &path, active)?;
@@ -10078,7 +10086,9 @@ fn delete_orbit_workspace(app: &Host, state: &AppState, path: String) -> Result<
         let folder = manifest
             .parent()
             .ok_or_else(|| "Workspace folder is unavailable.".to_string())?;
-        os_trash::move_to_trash(folder)
+        let canonical = manifest.canonicalize().map_err(|error| error.to_string())?;
+        os_trash::move_to_trash(folder)?;
+        workspace_history::forget(&history_folder(app)?, &canonical)
     })
 }
 
@@ -10162,7 +10172,7 @@ fn activate_orbit_workspace(
         state.local_text.shutdown();
         *active = Some(path.clone());
     }
-    let revision = workspace_io.activate(&path);
+    let revision = workspace_io.activate(&path, history_folder(app)?);
     state
         .network_link
         .lock()
