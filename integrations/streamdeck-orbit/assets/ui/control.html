@@ -13,7 +13,7 @@
         <legend>Orbit connection (all Orbit buttons)</legend>
         <label>Host<input id="host" required placeholder="127.0.0.1" autocomplete="off" /></label>
         <label>Port<input id="port" type="number" min="1" max="65535" required /></label>
-        <label>Remote password<input id="password" type="password" required autocomplete="off" /></label>
+        <label>Orbit connections password<input id="password" type="password" required autocomplete="off" /></label>
         <label>Poll interval (ms)<input id="pollInterval" type="number" min="250" max="10000" required /></label>
         <button type="submit">Save connection</button>
       </fieldset>
@@ -56,7 +56,7 @@
     </fieldset>
     <p id="result" role="status"></p>
     <p>
-      Enable Remote in Orbit and enter its port and password. Green indicates live content or a running timer; blue is
+      In Orbit, enable Network and Orbit connections under Settings → Remote control, and enter the port and password. Green indicates live content or a running timer; blue is
       ready, amber needs a target or is working, red is offline. Exact targets remain bound to their workspace.
     </p>
   </body>

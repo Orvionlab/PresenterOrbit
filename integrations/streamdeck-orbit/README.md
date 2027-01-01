@@ -22,8 +22,8 @@ Requires Stream Deck 6.9+ with its Node 20 runtime. Windows 10+ and macOS 12+ ar
 declared targets; native Orbit acceptance was run on Windows. Physical-device,
 installed Stream Deck host and Mac acceptance remain unverified.
 
-1. Enable Remote in Orbit and note its host, port and password (default port
-   48321).
+1. In Orbit, enable Network and **Orbit connections** under Settings → Remote
+   control. Note the host, port (default 48321) and Orbit connections password.
 2. Drag **Orbit Control** from **Presenter Orbit** to a key.
 3. Enter the connection and polling interval (250–10000 ms, for example 500),
    then click **Save connection**. This connection serves all Orbit keys.

@@ -49,7 +49,7 @@ class OrbitClient {
       interval > 10000 ||
       !password
     )
-      throw new Error("Configure a host, port, Remote password and polling interval (250–10000 ms).");
+      throw new Error("Configure a host, port, Orbit connections password and polling interval (250–10000 ms).");
     this.origin = new URL(`http://${host.includes(":") && !host.startsWith("[") ? `[${host}]` : host}:${port}`);
     this.auth = `Basic ${Buffer.from(`presenter-orbit:${password}`).toString("base64")}`;
     this.interval = interval;
@@ -70,7 +70,7 @@ class OrbitClient {
       signal: AbortSignal.any([this.controller.signal, AbortSignal.timeout(5000)]),
     });
     this.controller.signal.throwIfAborted();
-    if (response.status === 401) throw new Error("Authentication failed. Check the Orbit Remote password.");
+    if (response.status === 401) throw new Error("Authentication failed. Check the Orbit connections password.");
     const text = await response.text();
     let result;
     try {

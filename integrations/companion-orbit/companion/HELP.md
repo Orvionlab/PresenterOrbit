@@ -3,7 +3,8 @@
 Requires Companion 5 with a Node 26 module runtime. Verified with Companion
 5.0.7 and Presenter Orbit 0.0.1-alpha.3 on Windows.
 
-1. Enable Remote in Orbit Settings and set its port and password.
+1. In Orbit, enable Network and Orbit connections under Settings → Remote control
+   and set the port and password.
 2. Import the module's `.tgz` from Companion's Modules page, or load the built
    package through a local developer modules folder.
 3. Add a Presenter Orbit connection. Enter the Orbit host, port and password.

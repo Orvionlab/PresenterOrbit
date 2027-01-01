@@ -93,9 +93,10 @@ function addFixture(workspace) {
       remoteSettings: {
         enabled: true,
         port,
-        password,
+        apiEnabled: true,
+        apiPassword: password,
         mcpEnabled: false,
-        proPresenterEnabled: true,
+        proPresenterEnabled: false,
         stageEnabled: false,
         midiEnabled: false,
       },

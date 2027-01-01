@@ -1,6 +1,6 @@
 # Presenter Orbit Companion module
 
-This standalone Bitfocus Companion module controls Presenter Orbit through its HTTP API. It requires Presenter Orbit's Remote service to be enabled and reachable. Configure the Orbit host, port, and Remote password in the Companion connection. The API uses HTTP Basic authentication with the fixed username `presenter-orbit`.
+This standalone Bitfocus Companion module controls Presenter Orbit through its HTTP API. Enable Network and **Orbit connections** in Orbit under Settings → Remote control and set a password. Configure the Orbit host, port and that password in the Companion connection. The API uses HTTP Basic authentication with the fixed username `presenter-orbit`.
 
 The module reads live state and exact target IDs from `GET /api/v1/status`. It submits commands to `POST /api/v1/command`; queued commands are observed at `GET /api/v1/commands/{requestId}`. It does not retry a command submission after an uncertain network failure.
 
@@ -20,7 +20,7 @@ npm --prefix integrations/companion-orbit run check
 npm run package:companion
 ```
 
-Import `integrations/companion-orbit/presenter-orbit-0.1.0.tgz` in Companion's
+Import `integrations/companion-orbit/presenter-orbit-0.0.1.tgz` in Companion's
 Modules page, then add a Presenter Orbit connection. The built directory
 `integrations/companion-orbit/pkg` can also be used as a developer modules path.
 The first release is verified with Companion **5.0.7**, module-base **2.1.3**

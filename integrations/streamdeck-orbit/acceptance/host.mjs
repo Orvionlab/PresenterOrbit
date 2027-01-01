@@ -16,7 +16,7 @@ export async function launchPlugin(node = process.execPath) {
     actionId = "com.presenterorbit.control.command";
   const info = {
     application: { version: "7.0.3", platform: "windows", language: "en" },
-    plugin: { uuid: "com.presenterorbit.control", version: "0.1.0.0" },
+    plugin: { uuid: "com.presenterorbit.control", version: "0.0.1.0" },
     devices: [{ id: "virtual-test-device", type: 0, name: "Virtual test device", size: { columns: 5, rows: 3 } }],
   };
   const child = spawn(
