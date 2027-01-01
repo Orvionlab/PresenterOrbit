@@ -7,8 +7,8 @@
 <meta name="mobile-web-app-capable" content="yes">
 <title>Presenter Orbit Remote</title>
 <style>
-:root{color-scheme:dark;--bg:#1f1f1f;--shell:#202020;--panel:#2f2f2f;--strong:#252525;--soft:#3f3f3f;--field:#1f1f1f;--matte:#050607;--text:#f2f2f2;--muted:#bdbdbd;--subtle:#8f8f8f;--border:#555;--line:#3f3f3f;--control:#242424;--hover:#3b3b3b;--accent:#2f78bf;--selected:#1d73c9;--selected-soft:#2f5070;--live:#f7a600;--on-live:#050607;--danger:#b43c3c;--focus:#5aa7ff;--on:#30d56f;--thumb:190px;--dot-line:#151515}
-@media (prefers-color-scheme:light){:root{color-scheme:light;--bg:#f4f5f7;--shell:#e8ebef;--panel:#f8fafc;--strong:#eef2f6;--soft:#e7edf4;--field:#fff;--matte:#102033;--text:#1f2933;--muted:#607085;--subtle:#7b8794;--border:#c8d2df;--line:#d6dde6;--control:#fff;--hover:#e7edf4;--accent:#155fa8;--selected:#155fa8;--selected-soft:#c6ddf5;--focus:#155fa8;--on:#17884c;--dot-line:#c7d0dc}}
+:root{color-scheme:dark;--bg:#1f1f1f;--shell:#202020;--panel:#2f2f2f;--strong:#252525;--soft:#3f3f3f;--field:#1f1f1f;--matte:#050607;--text:#f2f2f2;--muted:#bdbdbd;--subtle:#8f8f8f;--border:#555;--line:#3f3f3f;--control:#242424;--hover:#3b3b3b;--accent:#2f78bf;--selected:#1d73c9;--selected-soft:#2f5070;--live:#f7a600;--on-live:#050607;--danger:#b43c3c;--focus:#5aa7ff;--on:#30d56f;--thumb:190px;--dot-line:#151515;--tile:#050607;--row-bg:#222}
+@media (prefers-color-scheme:light){:root{color-scheme:light;--bg:#f4f5f7;--shell:#e8ebef;--panel:#f8fafc;--strong:#eef2f6;--soft:#e7edf4;--field:#fff;--matte:#102033;--text:#1f2933;--muted:#607085;--subtle:#7b8794;--border:#c8d2df;--line:#d6dde6;--control:#fff;--hover:#e7edf4;--accent:#155fa8;--selected:#155fa8;--selected-soft:#c6ddf5;--focus:#155fa8;--on:#17884c;--dot-line:#c7d0dc;--tile:#eef2f6;--row-bg:#dfe5ec}}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 html,body{height:100%}
@@ -51,11 +51,10 @@ body[data-view=show] #media,body[data-view=show] #controls,body[data-view=live] 
 #browser .list{min-height:0;overflow:auto;overscroll-behavior:contain}
 #browser .tools{border-top:1px solid var(--line)}
 .tools{position:sticky;top:0;z-index:2;display:grid;gap:8px;padding:10px;background:inherit;border-bottom:1px solid var(--line)}
-.segments{display:flex}
-.segments button{flex:1;border-radius:0}
-.segments button:first-child{border-radius:4px 0 0 4px}
-.segments button:last-child{border-radius:0 4px 4px 0;margin-left:-1px}
-.segments button[aria-pressed=true]{background:var(--selected);border-color:var(--selected);color:#fff}
+.segments{display:flex;gap:2px}
+.segments button,.iconbutton{display:grid;place-items:center;flex:none;width:32px;min-height:28px;padding:0;border:0;border-radius:4px;background:none;color:var(--muted)}
+.segments button:hover,.iconbutton:hover{background:var(--hover);color:var(--text)}
+.segments button[aria-pressed=true],.iconbutton.chosen{background:var(--selected);color:#fff}
 .list h3{padding:12px 12px 4px}
 .list .folder{color:var(--muted)}
 .list .folder::before{content:"▾";height:auto;border-radius:0;font-size:12px;line-height:1}
@@ -68,8 +67,11 @@ body[data-view=show] #media,body[data-view=show] #controls,body[data-view=live] 
 .list button.live::before{background:var(--live)}
 .empty{padding:24px 12px;color:var(--muted);text-align:center}
 
-#slides{background:var(--bg)}
+#slides{display:flex;flex-direction:column;scroll-padding:56px 0 48px;background:var(--bg)}
+#cues{flex:1 0 auto}
 #slides .tools{display:flex;flex-wrap:wrap;align-items:center;background:var(--bg)}
+#slides #view{top:auto;bottom:0;justify-content:flex-end;padding:4px 10px;border-top:1px solid var(--line);border-bottom:0}
+#view input{width:120px}
 #slides-title{flex:1;min-width:0}
 #operator-notes{width:100%}
 #operator-notes:empty{display:none}
@@ -84,8 +86,10 @@ textarea{display:block;width:100%;min-height:52px;max-height:40vh;padding:8px;re
 .cue.announced .caption{background:var(--on)!important;color:var(--on-live)!important}
 .picture{position:relative;display:block;width:100%;aspect-ratio:16/9;overflow:hidden;background:var(--matte);color:#f2f2f2}
 .picture span{position:absolute;inset:0;padding:6px;overflow:hidden;font-size:12px;text-align:center;white-space:pre-line}
-.picture img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:repeating-conic-gradient(#000 0 25%,#383838 0 50%) 0 0/16px 16px}
-.picture img:not([src]),.picture img[src*="/stageLayouts?"],#output{background:var(--matte)}
+.picture img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:var(--matte)}
+.picture img.failed{visibility:hidden}
+.picture img.ready{background:repeating-conic-gradient(#000 0 25%,#383838 0 50%) 0 0/16px 16px}
+.picture img[src*="/stageLayouts?"],#output{background:var(--matte)}
 .badges{position:absolute;top:4px;left:4px;display:flex;align-items:center;gap:3px;color:#fff;font-size:12px;font-weight:700;line-height:18px}
 .badges>*{min-width:18px;height:18px;padding:0 4px;border-radius:4px;background:#050607;text-align:center}
 .badges .shortcut{background:#f7a600;color:#050607;font-weight:800}
@@ -107,21 +111,26 @@ textarea{display:block;width:100%;min-height:52px;max-height:40vh;padding:8px;re
 .i-grid{--icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1zM14 5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1zM4 15a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1zM14 15a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1z'/%3E%3C/svg%3E")}
 .i-easy{--icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 4h12M12 4v16'/%3E%3C/svg%3E")}
 .i-table{--icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 10h18M10 3v18'/%3E%3C/svg%3E")}
-.iconbutton{position:relative;display:grid;place-items:center;flex:none;width:34px;min-height:34px;padding:0;border:1px solid var(--border);border-radius:4px;background:var(--control)}
-.iconbutton:hover{background:var(--hover)}
+.iconbutton{position:relative}
 .iconbutton:focus-within{outline:2px solid var(--focus);outline-offset:1px}
-.iconbutton.chosen{border-color:var(--selected);background:var(--selected);color:#fff}
 .iconbutton select{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
-.segments .icon{display:block;margin:auto}
-.easy .picture span{padding:28px 8px 8px;font-size:14px;text-align:left}
+/* Orbit gives these two views fixed cells, whatever the proportions of the slide. */
+.easy .picture{background:var(--tile);color:var(--text)}
+.easy .picture span{inset:20px 8px auto;max-height:calc(round(down,100% - 31px,1.18em) + 3px);padding:0 0 3px;font-size:14px;line-height:1.18;text-align:left}
+.table{--row:calc(var(--thumb)*.413 + 26.6px)}
 .table .grid{grid-template-columns:minmax(0,1fr);gap:0}
-.table .cue{flex-direction:row;align-items:stretch}
-.table .number{display:grid;place-items:center;flex:none;width:34px;background:var(--soft);font-weight:700}
-.table .picture{flex:none;width:min(var(--thumb),38%);align-self:flex-start}
+.table .cue{flex-direction:row;height:var(--row);overflow:hidden;border:1px solid var(--line);border-radius:0;background:var(--row-bg)}
+.table .cue:hover{background:var(--hover)}
+.table .cue.live::after,.table .cue.announced::after{content:"";position:absolute;inset:0;border:2px solid var(--live);pointer-events:none}
+.table .cue.announced:not(.live)::after{border-color:var(--on)}
+.table .number{display:grid;place-items:center;flex:none;width:28px;background:var(--soft)}
+.table .picture{flex:none;width:38%;min-width:96px;max-width:calc(var(--row)*16/9);align-self:flex-start}
 .table .cell{display:flex;flex:1;flex-direction:column;min-width:0}
-.table .badges{position:static;flex-wrap:wrap;padding:4px 8px 0}
-.table .words{padding:6px 8px;white-space:pre-line}
-.table .dots{inset:auto auto 3px 34px;width:min(var(--thumb),38%)}
+.table .caption{flex:none;width:auto;height:18px;margin-left:12px;padding:0 6px}
+.table .badges{position:static;flex:none;flex-wrap:wrap;padding:4px 8px 0}
+.table .words{margin:8px;max-height:calc(round(down,100% - var(--above,37px),1.18em) + 3px);padding:0 0 3px;overflow:hidden;font-size:13px;line-height:1.18;white-space:pre-line}
+.table .badges+.words{--above:59px}
+.table .dots{inset:auto auto 3px 28px;width:min(38%,calc(var(--row)*16/9))}
 .cue .picture,.cue .caption{border-radius:2px}
 .dots{position:absolute;inset:auto 0 -7px;display:flex;flex-wrap:wrap;justify-content:center;gap:3px}
 .dots i{width:11px;height:11px;border:1px solid var(--dot-line);border-radius:50%;background:var(--border)}
@@ -186,10 +195,9 @@ body[data-view=show] main{grid-template-columns:minmax(0,1fr)}
 body[data-view=show]:not([data-open]) #slides,body[data-view=show][data-open] #browser{display:none}
 #browser{border:0}
 #back{display:block}
-#slides .tools .options{width:100%;flex-wrap:nowrap}
-#options input{min-width:50px}
-.iconbutton,.segments button{width:40px;padding:0}
-#options input{flex:1}
+.iconbutton,.segments button{width:44px;min-height:44px}
+#slides #view{flex-wrap:nowrap}
+#view input{flex:1;min-width:50px}
 body[data-view=show] #pad{display:grid;padding:8px;background:var(--shell);border-top:1px solid var(--line)}
 body[data-view=live] #live{grid-template-columns:minmax(0,1fr);padding:10px}
 #toast{bottom:150px}
@@ -204,7 +212,7 @@ body[data-view=live] #live{grid-template-columns:minmax(0,1fr);padding:10px}
 </header>
 <main>
 <section id="browser" aria-label="Library and playlists"><div id="lists" class="list"></div><div class="tools"><input id="filter" type="search" placeholder="Search" aria-label="Search presentations"></div><div id="list" class="list"></div></section>
-<section id="slides" aria-label="Slides"><div class="tools"><button id="back" aria-label="Back to the list">‹</button><h2 id="slides-title" class="ellipsis"></h2><div class="row options" id="options"></div><div id="operator-notes"></div></div><div id="cues"></div></section>
+<section id="slides" aria-label="Slides"><div class="tools"><button id="back" aria-label="Back to the list">‹</button><h2 id="slides-title" class="ellipsis"></h2><div class="row options" id="options"></div><div id="operator-notes"></div></div><div id="cues"></div><div class="tools" id="view"></div></section>
 <aside id="live" aria-label="Live"><div id="program"></div><div id="now"></div></aside>
 <section id="media" aria-label="Media"><div id="transport" class="pair"></div><div id="bins"></div></section>
 <section id="controls" aria-label="Controls"><div id="panels"></div></section>
@@ -213,7 +221,7 @@ body[data-view=live] #live{grid-template-columns:minmax(0,1fr);padding:10px}
 <div id="toast" role="status" aria-live="polite" hidden></div>
 <script>
 const $ = id => document.getElementById(id);
-let load = Date.now();
+let started = Date.now();
 const drafts = {}, built = {}, macros = [];
 // From the front to the back, as Orbit stacks them.
 const layers = {music: 'Audio', messages: 'Messages', props: 'Props', announcements: 'Announcements', slide: 'Slide', media: 'Media', videoInput: 'Video input'};
@@ -249,10 +257,12 @@ function pane(id, inputs, build) {
   const key = JSON.stringify(inputs), node = $(id);
   if (built[id] === key) return false;
   built[id] = key;
+  spare = [...node.querySelectorAll('img[data-src]')];
   const focus = node.contains(document.activeElement) ? document.activeElement : null;
   const at = focus?.dataset.key, caret = ['text', 'textarea'].includes(focus?.type) ? focus.selectionStart : null, scroll = node.scrollTop;
   node.replaceChildren(...[build()].flat(9).filter(Boolean));
   node.scrollTop = scroll;
+  spare = [];
   const again = at && node.querySelector(`[data-key="${CSS.escape(at)}"]`);
   if (again) { again.focus({preventScroll: true}); if (caret !== null) again.setSelectionRange(caret, caret); }
   return true;
@@ -262,10 +272,11 @@ function toast(text, bad = false) {
   node.textContent = text; node.className = bad ? 'bad' : ''; node.hidden = false;
   clearTimeout(toastTimer); toastTimer = setTimeout(() => { node.hidden = true; }, bad ? 6000 : 1800);
 }
-const picture = (kind, query, size) => `/api/v1/image/${kind}?${new URLSearchParams({...query, size, v: S.workspaceRevision})}`;
+const picture = (kind, query, size) => `/api/v1/image/${kind}?${new URLSearchParams({...query, size})}`;
 // A browser opens six connections to Orbit. Loading two pictures at a time keeps room for commands and the live output.
-const waiting = [];
-let loading = 0;
+const waiting = [], loading = new Set(), loaded = new Set();
+// The pictures of the part that is being rebuilt, which move to their new place without loading again.
+let spare = [];
 const seen = new IntersectionObserver(entries => {
   for (const {target, isIntersecting} of entries) {
     const at = waiting.indexOf(target);
@@ -273,20 +284,36 @@ const seen = new IntersectionObserver(entries => {
   }
   loadPictures();
 }, {rootMargin: '200px'});
+const address = source => `${source}&v=${S.workspaceRevision}`;
+// A picture with a new address turns blank while it loads, so the new one loads beside it first.
+function load(image) {
+  const source = address(image.dataset.src), next = image.next = new Image();
+  next.onload = next.onerror = ({type}) => {
+    if (image.next !== next) return;
+    if (type === 'load') { image.src = source; loaded.add(source); }
+    image.className = type === 'load' ? 'ready' : 'failed';
+    loading.delete(image); loadPictures();
+  };
+  next.src = source;
+}
 function loadPictures() {
-  while (loading < 2 && waiting.length) {
+  while (loading.size < 2 && waiting.length) {
     const image = waiting.shift();
     seen.unobserve(image);
     if (!image.isConnected) continue;
-    loading++;
-    const done = () => { loading--; loadPictures(); };
-    image.onload = done; image.onerror = () => { image.remove(); done(); };
-    image.src = image.dataset.src;
+    loading.add(image);
+    load(image);
   }
 }
+// After an edit every picture is asked for again once it is in view. The old one stays until the new one is there.
+function refreshPictures() {
+  loaded.clear();
+  for (const image of document.querySelectorAll('img[data-src]')) { seen.unobserve(image); seen.observe(image); }
+}
 function frame(source, words = '', size = null) {
-  const image = source && el('img', {alt: '', decoding: 'async', data: {src: source}});
-  if (image) seen.observe(image);
+  const at = spare.findIndex(image => image.dataset.src === source);
+  const image = at >= 0 ? spare.splice(at, 1)[0] : source && el('img', {alt: '', decoding: 'sync', data: {src: source}});
+  if (image && at < 0) { if (loaded.has(address(source))) { image.src = address(source); image.className = 'ready'; } else seen.observe(image); }
   const node = el('div', {className: 'picture'}, el('span', {textContent: words}), image);
   if (size) node.style.aspectRatio = `${size.width}/${size.height}`;
   return node;
@@ -444,12 +471,14 @@ function renderSlides() {
   const now = selection(), about = now && details(now.presentation), notes = (about?.operatorNotes ?? '').trim(), destination = about?.destination ?? 'presentation';
   const showNotes = Boolean(now) && (notesOpen.get(now.presentation) ?? Boolean(notes));
   $('slides-title').textContent = now?.name ?? '';
-  pane('options', [layout, now?.presentation, destination, showNotes, now?.arrangements?.map(entry => [entry.id, entry.title]), now?.arrangement], () => [
+  pane('options', [now?.presentation, destination, showNotes, now?.arrangements?.map(entry => [entry.id, entry.title]), now?.arrangement], () => [
     now ? iconSelect('target', 'Destination', [['presentation', 'Presentation'], ['announcements', 'Announcements']], destination, value => send({command: 'presentationDefinition', id: now.presentation, destination: value}).then(saved => { if (!saved) { delete built.options; render(); } }), destination === 'announcements') : null,
     now ? el('button', {type: 'button', className: `iconbutton${showNotes ? ' chosen' : ''}`, title: 'Operator notes', ariaLabel: 'Operator notes', ariaPressed: String(showNotes), data: {key: 'notes'}, onclick: () => { notesOpen.set(now.presentation, !showNotes); render(); if (!showNotes) $('operator-notes').firstChild.focus(); }}, icon('notes')) : null,
     now?.arrangements?.length ? iconSelect('list', 'Arrangement', now.arrangements.map(entry => [entry.id, entry.title]), now.arrangement, value => { picked = {...picked, arrangement: value}; render(); }) : null,
-    el('input', {type: 'range', min: 110, max: 420, value: store('thumb') || (innerWidth <= 760 ? 150 : 190), ariaLabel: 'Preview size', onpointerup: event => event.target.blur(), oninput: event => { store('thumb', event.target.value); document.documentElement.style.setProperty('--thumb', `${event.target.value}px`); }}),
+  ]);
+  pane('view', [layout], () => [
     el('div', {className: 'segments'}, [['grid', 'Grid view'], ['easy', 'Text view'], ['table', 'Table view']].map(([id, name]) => el('button', {type: 'button', title: name, ariaLabel: name, ariaPressed: String(layout === id), data: {key: id}, onclick: () => { layout = id; store('layout', id); render(); }}, icon(id)))),
+    el('input', {type: 'range', min: 110, max: 420, value: store('thumb') || (innerWidth <= 760 ? 150 : 190), ariaLabel: 'Preview size', onpointerup: event => event.target.blur(), oninput: event => { store('thumb', event.target.value); document.documentElement.style.setProperty('--thumb', `${event.target.value}px`); }}),
   ]);
   pane('operator-notes', [now?.presentation, notes, showNotes], () => {
     if (!showNotes) return null;
@@ -470,14 +499,14 @@ function renderSlides() {
   const shortcut = slide => { const key = letter(badges.get(slide.id)?.shortcut || badges.get(slide.id)?.group); return taken(key) === slide ? key : ''; };
   const show = (slide, more) => send({...now.cue, slideId: slide.id, cueInstanceId: slide.cueInstanceId ?? null, ...more});
   hotkey = key => { const slide = taken(letter(key)); return slide && (() => show(slide)); };
-  pane('cues', [layout, S.workspaceRevision, now?.cue, now?.slides, [...styles.values()], [...builds.values()], [...sizes.values()], [...badges.values()]], () => {
+  pane('cues', [layout, now?.cue, now?.slides, [...styles.values()], [...builds.values()], [...sizes.values()], [...badges.values()]], () => {
     if (!now) return el('p', {className: 'empty', textContent: 'Choose a presentation'});
     return el('div', {className: 'grid'}, now.slides.map(slide => {
       const badge = badges.get(slide.id) ?? {}, key = shortcut(slide);
       const [group, color] = styles.get(slide.id) ?? ['', ''], dark = /^#[0-9a-f]{6}$/i.test(color) && [1, 3, 5].reduce((sum, at, index) => sum + parseInt(color.slice(at, at + 2), 16) * [.299, .587, .114][index], 0) < 150;
       const caption = el('span', {className: 'caption'}, layout === 'table' ? null : el('b', {textContent: slide.index}), el('span', {className: 'ellipsis', textContent: [group, slide.title].filter(Boolean).join(' · ')}), badge.transition ? icon('transition', 'Transition') : null, badge.completion && !(badge.timerSeconds && badge.completion !== 'random') ? icon(badge.completion, `Goes to ${badge.completion === 'random' ? 'a random' : `the ${badge.completion}`} slide`) : null);
       if (/^#[0-9a-f]{6}$/i.test(color)) { caption.style.background = color; caption.style.color = dark ? '#fff' : '#050607'; }
-      const preview = frame(layout === 'easy' ? null : picture('slide', {presentation: now.presentation, slide: slide.id}, 480), slide.text ?? '', sizes.get(slide.id));
+      const preview = frame(layout === 'easy' ? null : picture('slide', {presentation: now.presentation, slide: slide.id}, 480), slide.text ?? '', layout === 'grid' ? sizes.get(slide.id) : null);
       const marks = [
         badge.mediaMissing ? el('span', {className: 'missing', textContent: 'Media missing'}) : null,
         key ? el('span', {className: 'shortcut', title: `Press ${key} to show this slide`, textContent: key}) : null,
@@ -520,7 +549,7 @@ function renderLive() {
   ]);
   $('previous-item').disabled = !neighbour(-1); $('next-item').disabled = !neighbour(1);
   const live = S.presentation;
-  pane('now', [live?.id, live?.title, live?.slideIndex, live?.slideCount, live?.playlistEntryId, S.currentSlide, S.nextSlide, S.workspaceRevision, active(), timers().map(timer => timer.id)], () => {
+  pane('now', [live?.id, live?.title, live?.slideIndex, live?.slideCount, live?.playlistEntryId, S.currentSlide, S.nextSlide, [S.currentSlide, S.nextSlide].map(slide => slide && slideSize(live?.id, slide.id)), active(), timers().map(timer => [timer.id, timer.name])], () => {
     const show = (name, slide, props) => el('figure', {}, el('figcaption', {}, el('h3', {textContent: name}), el('span', {className: 'muted ellipsis', textContent: slide?.title ?? ''})),
       slide ? el(props ? 'button' : 'div', {...props, className: props ? 'cue' : ''}, frame(picture('slide', {presentation: live.id, slide: slide.id}, 480), slide.text, slideSize(live.id, slide.id))) : el('p', {className: 'muted', textContent: name === 'Next' && live ? 'End of the presentation' : 'Nothing is live'}),
       slide?.text ? el('p', {className: 'words big', textContent: slide.text}) : null);
@@ -540,7 +569,7 @@ let retry;
 // One moving picture stays open while it is in view; taking the address away closes its connection.
 function showOutput() {
   const visible = !document.hidden && connected && output && ['show', 'live'].includes(document.body.dataset.view) && $('live').offsetParent;
-  const source = visible ? `/api/v1/image/live?${new URLSearchParams({id: output, size: 960, v: load})}` : '';
+  const source = visible ? `/api/v1/image/live?${new URLSearchParams({id: output, size: 960, v: started})}` : '';
   if ((program.getAttribute('src') ?? '') === source) return;
   clearTimeout(retry);
   program.hidden = !source;
@@ -584,7 +613,7 @@ function renderMedia() {
       ] : el('p', {className: 'muted', textContent: item ? 'A still image is live' : 'Nothing is playing'})));
   }));
   showClocks();
-  pane('bins', [S.workspaceRevision, S.mediaBins, S.background?.id, S.audio?.id], () => {
+  pane('bins', [S.mediaBins, S.background?.id, S.audio?.id], () => {
     const bins = (S.mediaBins ?? []).filter(bin => bin.items.length);
     if (!bins.length) return el('p', {className: 'empty', textContent: 'No media in this workspace'});
     return bins.map(bin => {
@@ -618,7 +647,7 @@ const buttons = (entries, command, on = () => false) => entries?.length ? el('di
 async function save(payload, keys) { if (await send(payload, 'Saved')) { for (const key of keys) delete drafts[key]; render(); } }
 function renderControls() {
   const capture = S.captureStatus ?? {}, ticker = S.ticker, stage = S.stageMessage;
-  pane('panels', [S.timers, Object.keys(S.timerRuns ?? {}), S.messages, S.activeMessage, S.props, S.livePropIds, stage, S.outputs, S.stageLayouts, S.audienceLooks, S.activeAudienceLookId, S.macros, macros, S.clearGroups, active(), S.announcements?.slide, S.tickers, ticker && [ticker.id, ticker.paused, ticker.sourceError, ticker.generation], S.recordingPresets, capture.active, capture.finalizing, capture.error, S.timerDefinitions, S.messageDefinitions, S.workspaceRevision], () => [
+  pane('panels', [S.timers, Object.keys(S.timerRuns ?? {}), S.messages, S.activeMessage, S.props, S.livePropIds, stage, S.outputs, S.stageLayouts, S.audienceLooks, S.activeAudienceLookId, S.macros, macros, S.clearGroups, active(), S.announcements?.slide, S.tickers, ticker && [ticker.id, ticker.paused, ticker.sourceError, ticker.generation], S.recordingPresets, capture.active, capture.finalizing, capture.error, S.timerDefinitions, S.messageDefinitions], () => [
     panel('Timers', (S.timers ?? []).map(timer => el('div', {className: 'item'}, el('div', {className: 'row'}, el('span', {className: 'grow ellipsis', textContent: timer.name}), el('span', {className: 'clock time', data: {timer: timer.id}})),
       el('div', {className: 'row'}, [['Start', 'start'], ['Stop', 'stop'], ['Reset', 'reset']].map(([name, action]) => button(name, () => send({command: 'timer', id: timer.id, action}))), [-60, 60].map(seconds => button(seconds > 0 ? '+1 min' : '−1 min', () => send({command: 'timer', id: timer.id, action: 'increment', seconds})))),
       el('div', {className: 'fields'}, field(`adjust-${timer.id}`, '', {type: 'number', step: 'any', placeholder: 'Seconds to add or subtract', ariaLabel: `Adjust ${timer.name} by seconds`}), button('Adjust', () => { const seconds = Number(drafts[`adjust-${timer.id}`]); if (!drafts[`adjust-${timer.id}`] || !Number.isFinite(seconds)) return toast('Enter a number of seconds.', true); void send({command: 'timer', id: timer.id, action: 'increment', seconds}); }))))),
@@ -679,10 +708,10 @@ function render() {
   tick();
 }
 function accept(status) {
-  const was = S && liveTarget(), workspace = S?.workspacePath;
+  const was = S && liveTarget(), workspace = S?.workspacePath, revision = S?.workspaceRevision;
   // A restarted Orbit counts its revisions from zero again.
-  if (!connected) load = Date.now();
-  status.workspaceRevision = `${load}-${status.workspaceRevision ?? 0}`;
+  if (!connected) started = Date.now();
+  status.workspaceRevision = `${started}-${status.workspaceRevision ?? 0}`;
   S = status; clockOffset = status.serverTimeMs - Date.now(); connected = true;
   if (workspace !== status.workspacePath) { picked = chosen = null; for (const key of Object.keys(drafts)) delete drafts[key]; }
   // The slides follow the live presentation within its list, until someone looks at another one.
@@ -692,6 +721,7 @@ function accept(status) {
   $('dot').className = status.controlsError ? 'bad' : 'ok';
   $('connection').textContent = status.controlsError || (status.workspacePath ? S.currentSlide ? [`Slide ${S.presentation?.slideIndex ?? '–'} of ${S.presentation?.slideCount ?? '–'}`, progress()].filter(Boolean).join(' · ') : 'Connected' : 'No active workspace');
   render();
+  if (revision !== status.workspaceRevision) refreshPictures();
   showOutput();
 }
 function lost(text) { connected = false; $('dot').className = 'bad'; $('connection').textContent = text; showOutput(); }
