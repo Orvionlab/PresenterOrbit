@@ -71,7 +71,6 @@ body[data-view=show] #media,body[data-view=show] #controls,body[data-view=live] 
 #slides{background:var(--bg)}
 #slides .tools{display:flex;flex-wrap:wrap;align-items:center;background:var(--bg)}
 #slides-title{flex:1;min-width:0}
-#options>button[aria-pressed=true]{border-color:var(--selected);background:var(--selected);color:#fff}
 #operator-notes{width:100%}
 #operator-notes:empty{display:none}
 textarea{display:block;width:100%;min-height:52px;max-height:40vh;padding:8px;resize:vertical;border:1px solid var(--border);border-radius:4px;background:var(--field);color:var(--text);font:inherit}
@@ -102,18 +101,31 @@ textarea{display:block;width:100%;min-height:52px;max-height:40vh;padding:8px;re
 .i-foreground{--icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath fill='%23000' d='M22 22H10v-5h7v-7h5z'/%3E%3Cpath d='M3 3h11v11H3zM4 13l4-5 2 2 1.5-2 2 3'/%3E%3C/svg%3E")}
 .caption .ellipsis{flex:1}
 .caption{display:flex;align-items:center;gap:6px;width:100%;padding:3px 8px;font-size:12px;background:var(--soft)}
-.textlist{display:block}
-.textlist .grid{grid-template-columns:minmax(0,1fr);gap:4px}
-.textlist .cue{flex-direction:row}
-.textlist .picture{display:none}
-.textlist .caption{width:120px;flex:none}
-.textlist .badges{position:static;align-self:center;margin-left:8px}
+.i-target{--icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M11 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0M7 12a5 5 0 1 0 10 0a5 5 0 1 0-10 0M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0'/%3E%3C/svg%3E")}
+.i-notes{--icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2zM9 7h6M9 11h6M9 15h4'/%3E%3C/svg%3E")}
+.i-list{--icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 6h11M9 12h11M9 18h11M5 6v.01M5 12v.01M5 18v.01'/%3E%3C/svg%3E")}
+.i-grid{--icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1zM14 5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1zM4 15a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1zM14 15a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1z'/%3E%3C/svg%3E")}
+.i-easy{--icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 4h12M12 4v16'/%3E%3C/svg%3E")}
+.i-table{--icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 10h18M10 3v18'/%3E%3C/svg%3E")}
+.iconbutton{position:relative;display:grid;place-items:center;flex:none;width:34px;min-height:34px;padding:0;border:1px solid var(--border);border-radius:4px;background:var(--control)}
+.iconbutton:hover{background:var(--hover)}
+.iconbutton:focus-within{outline:2px solid var(--focus);outline-offset:1px}
+.iconbutton.chosen{border-color:var(--selected);background:var(--selected);color:#fff}
+.iconbutton select{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+.segments .icon{display:block;margin:auto}
+.easy .picture span{padding:28px 8px 8px;font-size:14px;text-align:left}
+.table .grid{grid-template-columns:minmax(0,1fr);gap:0}
+.table .cue{flex-direction:row;align-items:stretch}
+.table .number{display:grid;place-items:center;flex:none;width:34px;background:var(--soft);font-weight:700}
+.table .picture{flex:none;width:min(var(--thumb),38%);align-self:flex-start}
+.table .cell{display:flex;flex:1;flex-direction:column;min-width:0}
+.table .badges{position:static;flex-wrap:wrap;padding:4px 8px 0}
+.table .words{padding:6px 8px;white-space:pre-line}
+.table .dots{inset:auto auto 3px 34px;width:min(var(--thumb),38%)}
 .cue .picture,.cue .caption{border-radius:2px}
 .dots{position:absolute;inset:auto 0 -7px;display:flex;flex-wrap:wrap;justify-content:center;gap:3px}
 .dots i{width:11px;height:11px;border:1px solid var(--dot-line);border-radius:50%;background:var(--border)}
 .dots i.shown{background:var(--on)}
-.cue .words{display:none}
-.textlist .words{display:block;flex:1;padding:6px 10px;white-space:pre-line}
 
 #live{display:grid;align-content:start;gap:12px;padding:12px;background:var(--panel);border-left:1px solid var(--line)}
 #live .picture{border:1px solid var(--line)}
@@ -174,10 +186,9 @@ body[data-view=show] main{grid-template-columns:minmax(0,1fr)}
 body[data-view=show]:not([data-open]) #slides,body[data-view=show][data-open] #browser{display:none}
 #browser{border:0}
 #back{display:block}
-#slides .tools .options{width:100%;flex-wrap:wrap}
-#options select{flex:1;min-width:120px}
-#options input[type=range]{order:1;width:auto;flex:1 0 50%}
-#options .segments{order:1}
+#slides .tools .options{width:100%;flex-wrap:nowrap}
+#options input{min-width:50px}
+.iconbutton,.segments button{width:40px;padding:0}
 #options input{flex:1}
 body[data-view=show] #pad{display:grid;padding:8px;background:var(--shell);border-top:1px solid var(--line)}
 body[data-view=live] #live{grid-template-columns:minmax(0,1fr);padding:10px}
@@ -208,7 +219,7 @@ const drafts = {}, built = {}, macros = [];
 const layers = {music: 'Audio', messages: 'Messages', props: 'Props', announcements: 'Announcements', slide: 'Slide', media: 'Media', videoInput: 'Video input'};
 const store = (key, value) => { try { if (value === undefined) return localStorage.getItem(`orbit-${key}`); localStorage.setItem(`orbit-${key}`, value); } catch { return null; } };
 let S = null, connected = false, clockOffset = 0, clocks = {}, dragging = null, output = null, toastTimer;
-let chosen = null, picked = null, layout = store('layout') || 'grid';
+let chosen = null, picked = null, layout = ['easy', 'table'].includes(store('layout')) ? store('layout') : 'grid';
 
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
@@ -223,6 +234,9 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 const icon = (name, title = '') => el('i', {className: `icon i-${name}`, title});
+// A button that opens the list of choices of the browser.
+const iconSelect = (name, label, choices, value, onchange, chosen = false) => el('label', {className: `iconbutton${chosen ? ' chosen' : ''}`, title: `${label}: ${choices.find(([id]) => id === value)?.[1] ?? ''}`}, icon(name),
+  el('select', {ariaLabel: label, data: {key: label}, onchange: event => { event.target.blur(); onchange(event.target.value); }}, choices.map(([id, textContent]) => el('option', {value: id, textContent, selected: id === value}))));
 const button = (textContent, onclick, props = {}) => el('button', {type: 'button', textContent, onclick, ...props});
 // Keeps what someone typed, the focus and the scroll position when a status update rebuilds a part of the page.
 function field(key, value, props = {}, tag = 'input') {
@@ -271,8 +285,8 @@ function loadPictures() {
   }
 }
 function frame(source, words = '', size = null) {
-  const image = el('img', {alt: '', decoding: 'async', data: {src: source}});
-  seen.observe(image);
+  const image = source && el('img', {alt: '', decoding: 'async', data: {src: source}});
+  if (image) seen.observe(image);
   const node = el('div', {className: 'picture'}, el('span', {textContent: words}), image);
   if (size) node.style.aspectRatio = `${size.width}/${size.height}`;
   return node;
@@ -298,6 +312,7 @@ async function send(payload, done) {
     const failed = ['error', 'unconfirmed', 'failed', 'invalid-target'].includes(result.status);
     if (macro) { macro.state = failed ? result.error || result.status : 'completed'; render(); }
     if (failed) throw new Error(result.error || result.status);
+    if (result.linkError) toast(`Linked computers: ${result.linkError}`, true);
     if (done) toast(done);
     return true;
   } catch (error) { toast(error.message, true); return false; }
@@ -430,18 +445,18 @@ function renderSlides() {
   const showNotes = Boolean(now) && (notesOpen.get(now.presentation) ?? Boolean(notes));
   $('slides-title').textContent = now?.name ?? '';
   pane('options', [layout, now?.presentation, destination, showNotes, now?.arrangements?.map(entry => [entry.id, entry.title]), now?.arrangement], () => [
-    now ? el('select', {ariaLabel: 'Destination', title: 'Destination', data: {key: 'destination'}, onchange: event => { event.target.blur(); void send({command: 'presentationDefinition', id: now.presentation, destination: event.target.value}).then(saved => { if (!saved) { delete built.options; render(); } }); }}, [['presentation', 'Presentation'], ['announcements', 'Announcements']].map(([value, textContent]) => el('option', {value, textContent, selected: value === destination}))) : null,
-    now ? button('Notes', () => { notesOpen.set(now.presentation, !showNotes); render(); if (!showNotes) $('operator-notes').firstChild.focus(); }, {title: 'Operator notes', ariaPressed: String(showNotes), data: {key: 'notes'}}) : null,
-    now?.arrangements?.length ? el('select', {ariaLabel: 'Arrangement', onchange: event => { event.target.blur(); picked = {...picked, arrangement: event.target.value}; render(); }}, now.arrangements.map(entry => el('option', {value: entry.id, textContent: entry.title, selected: entry.id === now.arrangement}))) : null,
-    el('input', {type: 'range', min: 110, max: 420, value: store('thumb') || (innerWidth <= 760 ? 150 : 190), ariaLabel: 'Preview size', hidden: layout !== 'grid', onpointerup: event => event.target.blur(), oninput: event => { store('thumb', event.target.value); document.documentElement.style.setProperty('--thumb', `${event.target.value}px`); }}),
-    el('div', {className: 'segments'}, [['grid', 'Grid'], ['list', 'Text']].map(([id, name]) => button(name, () => { layout = id; store('layout', id); render(); }, {ariaPressed: String(layout === id), data: {key: id}}))),
+    now ? iconSelect('target', 'Destination', [['presentation', 'Presentation'], ['announcements', 'Announcements']], destination, value => send({command: 'presentationDefinition', id: now.presentation, destination: value}).then(saved => { if (!saved) { delete built.options; render(); } }), destination === 'announcements') : null,
+    now ? el('button', {type: 'button', className: `iconbutton${showNotes ? ' chosen' : ''}`, title: 'Operator notes', ariaLabel: 'Operator notes', ariaPressed: String(showNotes), data: {key: 'notes'}, onclick: () => { notesOpen.set(now.presentation, !showNotes); render(); if (!showNotes) $('operator-notes').firstChild.focus(); }}, icon('notes')) : null,
+    now?.arrangements?.length ? iconSelect('list', 'Arrangement', now.arrangements.map(entry => [entry.id, entry.title]), now.arrangement, value => { picked = {...picked, arrangement: value}; render(); }) : null,
+    el('input', {type: 'range', min: 110, max: 420, value: store('thumb') || (innerWidth <= 760 ? 150 : 190), ariaLabel: 'Preview size', onpointerup: event => event.target.blur(), oninput: event => { store('thumb', event.target.value); document.documentElement.style.setProperty('--thumb', `${event.target.value}px`); }}),
+    el('div', {className: 'segments'}, [['grid', 'Grid view'], ['easy', 'Text view'], ['table', 'Table view']].map(([id, name]) => el('button', {type: 'button', title: name, ariaLabel: name, ariaPressed: String(layout === id), data: {key: id}, onclick: () => { layout = id; store('layout', id); render(); }}, icon(id)))),
   ]);
   pane('operator-notes', [now?.presentation, notes, showNotes], () => {
     if (!showNotes) return null;
     const key = `notes-${now.presentation}`;
     return field(key, notes, {ariaLabel: 'Operator notes', placeholder: 'Operator notes', maxLength: 10000, rows: 2, onblur: () => saveNotes(now.presentation, key, notes)}, 'textarea');
   });
-  $('cues').className = layout === 'list' ? 'textlist' : '';
+  $('cues').className = layout === 'grid' ? '' : layout;
   const source = now && details(now.presentation), styles = new Map(), badges = new Map();
   const builds = new Map(source?.slides?.map(slide => [slide.id, slide.builds])), sizes = new Map(source?.slides?.map(slide => [slide.id, slide.size]));
   for (const slide of source?.slides ?? []) {
@@ -455,14 +470,14 @@ function renderSlides() {
   const shortcut = slide => { const key = letter(badges.get(slide.id)?.shortcut || badges.get(slide.id)?.group); return taken(key) === slide ? key : ''; };
   const show = (slide, more) => send({...now.cue, slideId: slide.id, cueInstanceId: slide.cueInstanceId ?? null, ...more});
   hotkey = key => { const slide = taken(letter(key)); return slide && (() => show(slide)); };
-  pane('cues', [S.workspaceRevision, now?.cue, now?.slides, [...styles.values()], [...builds.values()], [...sizes.values()], [...badges.values()]], () => {
+  pane('cues', [layout, S.workspaceRevision, now?.cue, now?.slides, [...styles.values()], [...builds.values()], [...sizes.values()], [...badges.values()]], () => {
     if (!now) return el('p', {className: 'empty', textContent: 'Choose a presentation'});
     return el('div', {className: 'grid'}, now.slides.map(slide => {
       const badge = badges.get(slide.id) ?? {}, key = shortcut(slide);
       const [group, color] = styles.get(slide.id) ?? ['', ''], dark = /^#[0-9a-f]{6}$/i.test(color) && [1, 3, 5].reduce((sum, at, index) => sum + parseInt(color.slice(at, at + 2), 16) * [.299, .587, .114][index], 0) < 150;
-      const caption = el('span', {className: 'caption'}, el('b', {textContent: slide.index}), el('span', {className: 'ellipsis', textContent: [group, slide.title].filter(Boolean).join(' · ')}), badge.transition ? icon('transition', 'Transition') : null, badge.completion && !(badge.timerSeconds && badge.completion !== 'random') ? icon(badge.completion, `Goes to ${badge.completion === 'random' ? 'a random' : `the ${badge.completion}`} slide`) : null);
+      const caption = el('span', {className: 'caption'}, layout === 'table' ? null : el('b', {textContent: slide.index}), el('span', {className: 'ellipsis', textContent: [group, slide.title].filter(Boolean).join(' · ')}), badge.transition ? icon('transition', 'Transition') : null, badge.completion && !(badge.timerSeconds && badge.completion !== 'random') ? icon(badge.completion, `Goes to ${badge.completion === 'random' ? 'a random' : `the ${badge.completion}`} slide`) : null);
       if (/^#[0-9a-f]{6}$/i.test(color)) { caption.style.background = color; caption.style.color = dark ? '#fff' : '#050607'; }
-      const preview = frame(picture('slide', {presentation: now.presentation, slide: slide.id}, 480), slide.text ?? '', sizes.get(slide.id));
+      const preview = frame(layout === 'easy' ? null : picture('slide', {presentation: now.presentation, slide: slide.id}, 480), slide.text ?? '', sizes.get(slide.id));
       const marks = [
         badge.mediaMissing ? el('span', {className: 'missing', textContent: 'Media missing'}) : null,
         key ? el('span', {className: 'shortcut', title: `Press ${key} to show this slide`, textContent: key}) : null,
@@ -471,10 +486,12 @@ function renderSlides() {
         badge.foregroundMedia ? el('span', {}, icon('foreground', 'Foreground media')) : null,
         badge.videoInput ? el('span', {}, icon('video', 'Video input')) : null,
       ].filter(Boolean);
+      const badgeRow = marks.length ? el('div', {className: 'badges'}, marks) : null, number = el('span', {className: 'number', textContent: slide.index});
+      number.style.background = caption.style.background; number.style.color = caption.style.color;
       const dots = builds.get(slide.id) ? el('div', {className: 'dots', title: `${builds.get(slide.id)} builds`}, Array.from({length: builds.get(slide.id)}, () => el('i'))) : null;
       return el('button', {type: 'button', className: 'cue', disabled: slide.disabled, ariaLabel: `${slide.index}. ${group || slide.title || ''} ${slide.text ?? ''}`, data: {slide: slide.id, instance: slide.cueInstanceId ?? '', key: `${slide.id}/${slide.cueInstanceId ?? ''}`},
         onclick: () => show(slide, {advanceBuilds: true})},
-      preview, caption, marks.length ? el('div', {className: 'badges'}, marks) : null, el('span', {className: 'words', textContent: slide.text ?? ''}), dots);
+      layout === 'table' ? [number, preview, el('span', {className: 'cell'}, caption, badgeRow, el('span', {className: 'words', textContent: slide.text ?? ''}))] : [preview, caption, badgeRow], dots);
     }));
   });
   const live = now && S.presentation?.id === now.presentation && (S.presentation.playlistEntryId ?? null) === now.entry ? S.currentSlide : null;
