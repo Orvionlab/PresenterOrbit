@@ -17,10 +17,10 @@ use serde_json::{json, Value};
 use super::{write_json_response, CORS_HEADERS};
 
 pub(super) const MAX_EVENT_STREAMS: usize = 8;
-const PICTURE_INTERVAL: Duration = Duration::from_millis(66);
+const PICTURE_INTERVAL: Duration = Duration::from_millis(33);
 const STILL_INTERVAL: Duration = Duration::from_millis(250);
 /// Unchanged pictures before an output counts as still; a transition can start a moment after its cue.
-const STILL_AFTER: u32 = 15;
+const STILL_AFTER: u32 = 30;
 const STREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(3);
 const STOP_WAIT: Duration = Duration::from_secs(2);
 
@@ -177,6 +177,27 @@ fn write_status_event<W: Write>(writer: &mut W, status: &Value) -> io::Result<()
     writer.flush()
 }
 
+/// The parts of the status that differ, with null for a part that is gone. The catalog of a large workspace takes
+/// megabytes, which would hold up the live picture on every slide change.
+fn write_changes_event<W: Write>(writer: &mut W, last: &Value, status: &Value) -> io::Result<()> {
+    let (Some(last), Some(status)) = (last.as_object(), status.as_object()) else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "The status must be an object.",
+        ));
+    };
+    let gone = last.keys().filter(|key| !status.contains_key(*key));
+    let changes: serde_json::Map<_, _> = status
+        .iter()
+        .filter(|(key, value)| last.get(*key) != Some(value))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .chain(gone.map(|key| (key.clone(), Value::Null)))
+        .collect();
+    let data = Value::Object(changes);
+    writer.write_all(format!("event: changes\ndata: {data}\n\n").as_bytes())?;
+    writer.flush()
+}
+
 fn write_keepalive<W: Write>(writer: &mut W) -> io::Result<()> {
     writer.write_all(b": keepalive\n\n")?;
     writer.flush()
@@ -194,11 +215,13 @@ fn write_stream_head<W: Write>(writer: &mut W) -> io::Result<()> {
 
 /// Writes the initial status event, then a new one whenever the composed status
 /// changes (ignoring `serverTimeMs`). Returns `Ok` when the run ends and `Err`
-/// when a write fails.
+/// when a write fails. With `changes`, the later events hold only the parts
+/// that differ.
 pub(super) fn run_event_stream<W: Write>(
     writer: &mut W,
     slot: &StreamSlot,
     timing: StreamTiming,
+    changes: bool,
     mut compose: impl FnMut() -> Value,
 ) -> io::Result<()> {
     let hub = &slot.hub;
@@ -221,7 +244,11 @@ pub(super) fn run_event_stream<W: Write>(
         let status = compose();
         let current = comparable(&status);
         if current != last {
-            write_status_event(writer, &status)?;
+            if changes {
+                write_changes_event(writer, &last, &status)?;
+            } else {
+                write_status_event(writer, &status)?;
+            }
             last = current;
             last_write = Instant::now();
         } else if last_write.elapsed() >= timing.keepalive {
@@ -234,17 +261,10 @@ pub(super) fn run_event_stream<W: Write>(
     }
 }
 
-pub(super) fn serve_event_stream<F>(stream: TcpStream, hub: &Arc<EventHub>, compose: F)
-where
-    F: FnMut() -> Value + Send + 'static,
-{
-    serve_event_stream_with(stream, hub, STREAM_TIMING, compose);
-}
-
-pub(super) fn serve_event_stream_with<F>(
+pub(super) fn serve_event_stream<F>(
     mut stream: TcpStream,
     hub: &Arc<EventHub>,
-    timing: StreamTiming,
+    changes: bool,
     compose: F,
 ) where
     F: FnMut() -> Value + Send + 'static,
@@ -281,7 +301,7 @@ pub(super) fn serve_event_stream_with<F>(
         .name("presenter-orbit-remote-events".to_string())
         .spawn(move || {
             if write_stream_head(&mut stream).is_ok() {
-                let _ = run_event_stream(&mut stream, &slot, timing, compose);
+                let _ = run_event_stream(&mut stream, &slot, STREAM_TIMING, changes, compose);
             }
         });
     if let Err(error) = spawned {
@@ -316,6 +336,7 @@ pub(super) fn serve_picture_stream<F>(
     {
         return;
     }
+    let _ = stream.set_nodelay(true);
     // A failed spawn drops the connection, which the page retries.
     let _ = thread::Builder::new()
         .name("presenter-orbit-remote-picture".to_string())
@@ -329,7 +350,7 @@ fn run_picture_stream<W: Write>(
     mut picture: impl FnMut() -> Result<Option<Vec<u8>>, String>,
 ) -> io::Result<()> {
     writer.write_all(
-        b"HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n--frame\r\n",
+        b"HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n--frame\r\nContent-Type: image/jpeg\r\n\r\n",
     )?;
     write_picture(writer, &first)?;
     let (mut last, mut written, mut unchanged) = (first, Instant::now(), 0);
@@ -343,9 +364,8 @@ fn run_picture_stream<W: Write>(
         } else {
             unchanged += 1;
         }
-        // Chromium shows a picture only when the next one arrives, so the last one of a change goes out twice. Later
-        // repeats are how a closed browser is noticed.
-        if next.is_some() || unchanged == 1 || written.elapsed() >= Duration::from_secs(5) {
+        // Repeating a still picture is how a closed browser is noticed.
+        if next.is_some() || written.elapsed() >= Duration::from_secs(5) {
             if let Some(next) = next {
                 last = next;
             }
@@ -371,16 +391,10 @@ fn run_picture_stream<W: Write>(
     }
 }
 
-/// Browsers show a part once the boundary after it arrives, so that one closes every picture.
+/// Chromium shows a part once the headers of the next one arrive, so those close every picture. One write keeps the
+/// picture from waiting for the acknowledgement of a first small packet.
 fn write_picture<W: Write>(writer: &mut W, jpeg: &[u8]) -> io::Result<()> {
-    writer.write_all(
-        format!(
-            "Content-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
-            jpeg.len()
-        )
-        .as_bytes(),
-    )?;
-    writer.write_all(jpeg)?;
-    writer.write_all(b"\r\n--frame\r\n")?;
+    let end = b"\r\n--frame\r\nContent-Type: image/jpeg\r\n\r\n";
+    writer.write_all(&[jpeg, end].concat())?;
     writer.flush()
 }

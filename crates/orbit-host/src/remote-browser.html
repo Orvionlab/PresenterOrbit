@@ -561,11 +561,12 @@ function accept(status) {
   showOutput();
 }
 function lost(text) { connected = false; $('dot').className = 'bad'; $('connection').textContent = text; showOutput(); }
-let events, polling = false;
+let events, polling = false, parts = {};
 function listen() {
   events?.close();
-  events = new EventSource('/api/v1/events');
-  events.addEventListener('status', event => accept(JSON.parse(event.data)));
+  events = new EventSource('/api/v1/events?changes');
+  events.addEventListener('status', event => { parts = JSON.parse(event.data); accept({...parts}); });
+  events.addEventListener('changes', event => { Object.assign(parts, JSON.parse(event.data)); accept({...parts}); });
   events.onerror = () => { lost('Reconnecting…'); if (events.readyState === EventSource.CLOSED) void poll(); };
 }
 // Orbit serves a few event streams at a time; any other browser asks for the status itself.

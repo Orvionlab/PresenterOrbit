@@ -120,6 +120,8 @@ impl AppBackend {
         let mut program = (self.app.state::<crate::ProgramPlayback>().pictures)(&self.app);
         move || {
             let (width, height) = self.preview_size(&screen)?;
+            let side = |length: u32| (length * size).div_ceil(width.max(height)).max(1);
+            let (width, height) = (side(width), side(height));
             let image = match program(&screen, width, height)? {
                 Some(pixels) if pixels.len() == 1 => return Ok(None),
                 Some(pixels) => modern::thumbnail::frame_image(
@@ -129,7 +131,7 @@ impl AppBackend {
                         pixels,
                         dynamic_media: true,
                     },
-                    size.min(width.max(height)),
+                    size,
                     modern::thumbnail::ThumbnailType::Jpeg,
                 )?,
                 None => self.output_image(&screen, size)?,

@@ -1515,10 +1515,12 @@ fn handle_connection(
         }
         return;
     }
-    if method == "GET" && path == "/api/v1/events" {
+    if method == "GET" && matches!(path, "/api/v1/events" | "/api/v1/events?changes") {
         let app = app.clone();
         let shared = Arc::clone(shared);
-        remote_events::serve_event_stream(stream, hub, move || current_status(&app, &shared));
+        remote_events::serve_event_stream(stream, hub, path.ends_with("?changes"), move || {
+            current_status(&app, &shared)
+        });
         return;
     }
     if method == "GET" && path.starts_with("/api/v1/commands/") {
