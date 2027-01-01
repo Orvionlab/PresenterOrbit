@@ -62,6 +62,20 @@ pub(crate) fn read_playback(
     Ok(Value::Null)
 }
 
+/// The clock of the audio or the background that an output snapshot plays, or null. Blocks.
+pub(crate) fn program_clock(
+    host: &orbit_host::Host,
+    snapshot: &Value,
+    music: bool,
+) -> Result<Value, String> {
+    let layer = if music { "music" } else { "media" };
+    let selection = playback_selection(snapshot, layer);
+    if selection.is_null() {
+        return Ok(Value::Null);
+    }
+    read_playback(host, layer, selection, layer_screens(snapshot, layer))
+}
+
 /// `formatTimerValue` for the time row: `MM:SS`, or `H:MM:SS` from an hour.
 pub fn clock(seconds: f64) -> String {
     let total = seconds.max(0.).floor() as u64;

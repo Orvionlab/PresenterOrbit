@@ -216,8 +216,8 @@ pub(crate) fn mutate(
                     .get("backgroundSelectionId")
                     .and_then(Value::as_f64)
                     .filter(|value| value.is_finite() && *value >= 0.0)
-                    .unwrap_or(0.0)
-                    + 1.0;
+                    .unwrap_or(0.0) as u64
+                    + 1;
                 next["backgroundId"] = json!("");
                 next["backgroundSelectionId"] = json!(selection_id);
                 next["backgroundPlaybackState"] = Value::Null;

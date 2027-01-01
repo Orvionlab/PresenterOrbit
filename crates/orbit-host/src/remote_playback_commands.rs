@@ -37,6 +37,101 @@ fn require_duration(content: &Value, layer: PlaybackLayer) -> Result<(), String>
     Ok(())
 }
 
+/// Moves the clock of the live video or audio. The program runs in the output process, so its clock is the one
+/// that counts here.
+pub(crate) fn seek(app: &Host, state: &AppState, payload: &Value) -> Result<Value, String> {
+    let command = match seek_command(app, state, payload) {
+        Ok(command) => command,
+        Err(error) => {
+            return Ok(json!({"ok":false,"status":"invalid-target","changed":false,"error":error}))
+        }
+    };
+    if let Err(error) = (app.state::<crate::ProgramPlayback>().control)(app, command) {
+        return Ok(json!({"ok":false,"status":"error","error":error}));
+    }
+    if payload["action"] == "restart" {
+        let mut resume = payload.clone();
+        resume["action"] = json!("play");
+        return play(app, state, &resume);
+    }
+    let revision = crate::lock_output_snapshot_state(&state.output_snapshot)?.revision;
+    let _ = app.emit_to(
+        "main",
+        "native-output-state-patch",
+        json!({"source":"remote","revision":revision,"patch":{}}),
+    );
+    Ok(json!({"ok":true,"status":"applied","changed":true,"revision":revision,"patch":{}}))
+}
+
+/// Resumes the live video or audio. The program is told as well: only a command, not the output scene, starts a
+/// clock that has reached its end.
+pub(crate) fn play(app: &Host, state: &AppState, payload: &Value) -> Result<Value, String> {
+    let result = crate::remote_controls::execute(app, state, "media", payload)?;
+    if result["ok"] != true {
+        return Ok(result);
+    }
+    let music = crate::lock_output_snapshot_state(&state.output_snapshot)?
+        .cache
+        .as_ref()
+        .is_some_and(|cached| cached.snapshot["audioId"] == payload["id"]);
+    let command = json!({"layer": if music { "music" } else { "media" }, "action": "play"});
+    if let Err(error) = (app.state::<crate::ProgramPlayback>().control)(app, command) {
+        return Ok(json!({"ok":false,"status":"error","error":error}));
+    }
+    Ok(result)
+}
+
+fn seek_command(app: &Host, state: &AppState, payload: &Value) -> Result<Value, String> {
+    let path = crate::active_workspace(state, payload["workspacePath"].clone())?;
+    let workspace = {
+        let io = crate::lock_workspace_io(state)?;
+        io.require_active(&path)?;
+        crate::workspace::read_workspace(&path)?
+    };
+    let snapshot = crate::lock_output_snapshot_state(&state.output_snapshot)?
+        .cache
+        .as_ref()
+        .ok_or("Native output has not accepted a snapshot yet.")?
+        .snapshot
+        .clone();
+    let mut request = payload.clone();
+    if payload.get("sourceSeconds").is_some() {
+        request["position"] = json!(0);
+    }
+    let command = crate::remote_media::clock_command(&snapshot, &workspace, &request)?;
+    let music = command.layer == PlaybackLayer::Music;
+    let clock = (app.state::<crate::ProgramPlayback>().read)(app, &snapshot, music)?;
+    if clock.is_null() {
+        return Err("No native playback target matches this occurrence.".into());
+    }
+    if let Some(error) = clock["error"].as_str() {
+        return Err(error.into());
+    }
+    let end = clock["outSeconds"]
+        .as_f64()
+        .or_else(|| clock["duration"].as_f64())
+        .ok_or("Native media duration is not available for seeking.")?;
+    let mut position = command.position;
+    if let Some(seconds) = payload.get("sourceSeconds") {
+        let start = clock["inSeconds"]
+            .as_f64()
+            .filter(|_| !music)
+            .unwrap_or(0.0);
+        position = seconds
+            .as_f64()
+            .filter(|seconds| end > start && (start..=end).contains(seconds))
+            .map(|seconds| (seconds - start) / (end - start))
+            .ok_or("The position is outside the playable media range.")?;
+    }
+    let mut command =
+        json!({"layer": command.layer.as_str(), "action": "seek", "position": position});
+    if !music {
+        command["mediaSelectionId"] = clock["selectionId"].clone();
+    }
+    Ok(command)
+}
+
+/// Jumps to a marker of the live video or audio.
 pub(crate) fn execute(app: &Host, state: &AppState, payload: &Value) -> Result<Value, String> {
     let mut mutation_started = false;
     let result = apply(app, state, payload, &mut mutation_started);
@@ -59,11 +154,6 @@ fn apply(
     let io = crate::lock_workspace_io(state)?;
     io.require_active(&path)?;
     let workspace = crate::workspace::read_workspace(&path)?;
-    let rss = state
-        .rss_output
-        .lock()
-        .map_err(|_| "Output RSS state is unavailable.")?
-        .snapshot();
     let mut coordinator = crate::lock_output_snapshot_state(&state.output_snapshot)?;
     let previous_revision = coordinator.revision;
     let snapshot = coordinator
@@ -73,13 +163,8 @@ fn apply(
         .snapshot
         .clone();
     let mut request = payload.clone();
-    if payload["action"] == "marker" {
-        request["action"] = json!("seek");
-        request["position"] = json!(0);
-    }
-    if payload.get("sourceSeconds").is_some() {
-        request["position"] = json!(0);
-    }
+    request["action"] = json!("seek");
+    request["position"] = json!(0);
     let mut command = crate::remote_media::clock_command(&snapshot, &workspace, &request)?;
     let asset = snapshot["media"]
         .as_array()
@@ -126,7 +211,6 @@ fn apply(
         None
     };
     let mut marker_iteration = 0;
-    let mut absolute_position = None;
     {
         let mut playback = state
             .output_playback
@@ -137,19 +221,6 @@ fn apply(
             playback.set_duration(id, command.layer, duration, now);
             let canonical = playback.canonical_content(id, content, now);
             require_duration(&canonical, command.layer)?;
-            if let Some(seconds) = payload.get("sourceSeconds") {
-                let seconds = seconds
-                    .as_f64()
-                    .ok_or("Deck source position must be a finite number.")?;
-                let (position, _) = source_position(&canonical, command.layer, seconds, true)?;
-                if absolute_position
-                    .is_some_and(|previous: f64| (previous - position).abs() > 0.000001)
-                {
-                    return Err("Native targets have different playable trim ranges.".into());
-                }
-                absolute_position = Some(position);
-                command.position = position;
-            }
             if let Some((_, seconds)) = marker {
                 let (position, iteration) = marker_position(&canonical, command.layer, seconds)?;
                 command.position = position;
@@ -168,33 +239,18 @@ fn apply(
     crate::mark_native_playback_propagated(&mut coordinator, revision);
     let marker_event = marker.map(|(index, _)| automation.jump_marker(index, marker_iteration));
     drop(automation);
-    let (revision, patch, pending) = if payload["action"] == "restart" {
-        let (next, patch) =
-            crate::set_transport_paused_in_output_snapshot(&snapshot, command.layer, false)?;
-        let (revision, pending) = crate::commit_native_output_snapshot(
-            state,
-            &mut coordinator,
-            next,
-            &rss,
-            Some((command.layer, false)),
-            None,
-        )?;
-        (revision, json!({"transportPlaybackPaused":patch}), pending)
-    } else {
-        (coordinator.revision, json!({}), Vec::new())
-    };
+    let revision = coordinator.revision;
     drop(coordinator);
     if let Some(event) = marker_event {
         app.emit_to("main", "automation-due", event)
             .map_err(|error| error.to_string())?;
     }
-    crate::schedule_output_rss_refreshes(app, pending);
     let _ = app.emit_to(
         "main",
         "native-output-state-patch",
-        json!({"source":"remote","revision":revision,"patch":patch}),
+        json!({"source":"remote","revision":revision,"patch":{}}),
     );
-    let mut response = json!({"ok":true,"status":"applied","changed":revision != previous_revision,"revision":revision,"patch":patch});
+    let mut response = json!({"ok":true,"status":"applied","changed":revision != previous_revision,"revision":revision,"patch":{}});
     if let Some((_, seconds)) = marker {
         response["markerTimeSeconds"] = json!(seconds);
     }
@@ -213,15 +269,6 @@ fn marker_position(
     layer: PlaybackLayer,
     seconds: f64,
 ) -> Result<(f64, u64), String> {
-    source_position(content, layer, seconds, false)
-}
-
-fn source_position(
-    content: &Value,
-    layer: PlaybackLayer,
-    seconds: f64,
-    allow_end: bool,
-) -> Result<(f64, u64), String> {
     let key = if layer == PlaybackLayer::Music {
         "musicPlaybackState"
     } else {
@@ -239,12 +286,7 @@ fn source_position(
         .as_f64()
         .or_else(|| clock["duration"].as_f64())
         .ok_or("Native media duration is unavailable.")?;
-    if !seconds.is_finite()
-        || seconds < start
-        || seconds > end
-        || (!allow_end && seconds == end)
-        || end <= start
-    {
+    if !seconds.is_finite() || seconds < start || seconds > end || seconds == end || end <= start {
         return Err("Playback marker is outside the playable media range.".into());
     }
     Ok((

@@ -1724,6 +1724,16 @@ fn apply_audio_settings(
     }))
 }
 
+type ProgramClock = fn(&Host, &Value, bool) -> Result<Value, String>;
+
+/// Reaches the media clocks of the program, which run in the output process.
+pub struct ProgramPlayback {
+    /// The clock of the audio (true) or the background of this output snapshot, or null.
+    pub read: ProgramClock,
+    /// Runs a `controlPlayback` command on the program and the local preview.
+    pub control: fn(&Host, Value) -> Result<Value, String>,
+}
+
 fn control_playback(app: &Host, state: &AppState, value: Value) -> Result<Value, String> {
     if let Some(path) = value.get("workspacePath") {
         active_workspace(state, path.clone())?;
@@ -5056,8 +5066,8 @@ fn apply_media_selection(
     let selection_id = snapshot_object
         .get("backgroundSelectionId")
         .and_then(media_action_number_value)
-        .unwrap_or(0.0)
-        + 1.0;
+        .unwrap_or(0.0) as u64
+        + 1;
     snapshot_object.insert("backgroundId".to_string(), json!(media_id));
     snapshot_object.insert("backgroundSelectionId".to_string(), json!(selection_id));
     snapshot_object.insert("backgroundPlayback".to_string(), json!(action.playback));
@@ -5325,7 +5335,10 @@ pub(crate) fn execute_native_remote_command(
             Some("seek" | "inPoint" | "outPoint" | "restart")
         )
     {
-        return remote_playback_commands::execute(app, state, payload);
+        return remote_playback_commands::seek(app, state, payload);
+    }
+    if command == "media" && payload["action"] == "play" {
+        return remote_playback_commands::play(app, state, payload);
     }
     if matches!(
         command,
@@ -5778,7 +5791,7 @@ pub fn slide_media_patch(media: &Value, selection: &Value, target: &Value) -> Op
     let id = target["mediaBackgroundId"].as_str()?;
     let media = media.as_array()?.iter().find(|media| media["id"] == id)?;
     let media = slide_media_asset(target, media);
-    let selection_id = media_action_number_value(selection).unwrap_or(0.0) + 1.0;
+    let selection_id = media_action_number_value(selection).unwrap_or(0.0) as u64 + 1;
     let behavior = if media["backgroundBehavior"] == "background" {
         "background"
     } else {
