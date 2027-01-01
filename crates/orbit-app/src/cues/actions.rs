@@ -610,6 +610,25 @@ fn take_document_edge(
 
 pub use orbit_host::clear_groups::clear_patch;
 
+/// Repeats the slide on air on the linked computers, after every edit that is already queued.
+pub(crate) fn share_live_slide(runtime: &Runtime, cx: &mut App) {
+    let path = runtime.content.read(cx).workspace_path.clone();
+    let host = runtime.host.clone();
+    let answer = runtime
+        .lanes
+        .command(&path, move || host.share_live_slide().map(|()| Value::Null));
+    let runtime = runtime.clone();
+    cx.spawn(async move |cx| {
+        let result = answer
+            .await
+            .unwrap_or_else(|_| Err("The output command worker stopped.".into()));
+        if let Err(failure) = result {
+            cx.update(|cx| error(&runtime, cx, failure));
+        }
+    })
+    .detach();
+}
+
 pub(crate) fn edit_native(
     runtime: &Runtime,
     cx: &mut App,

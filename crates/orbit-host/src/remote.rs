@@ -1669,6 +1669,7 @@ fn execute_command(
                         command,
                         "cue" | "libraryCue" | "playlistCue" | "nextSlide" | "previousSlide"
                     )
+                    || command == "timelineTransport" && result["patch"]["liveSlide"].is_object()
                 {
                     if let Err(error) = crate::network_link_commands::share_live_slide(app) {
                         result["linkError"] = json!(error);

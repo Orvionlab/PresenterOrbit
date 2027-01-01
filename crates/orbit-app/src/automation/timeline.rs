@@ -207,6 +207,7 @@ pub fn apply(runtime: &Runtime, mut patch: Value, cx: &mut App) {
             cx.notify();
         });
     }
+    let takes_slide = patch["liveSlide"].is_object();
     crate::cues::actions::edit_native(runtime, cx, move |live| {
         live.as_object_mut()
             .ok_or("Live state must be an object.")?
@@ -218,6 +219,9 @@ pub fn apply(runtime: &Runtime, mut patch: Value, cx: &mut App) {
             );
         Ok(())
     });
+    if takes_slide {
+        crate::cues::actions::share_live_slide(runtime, cx);
+    }
 }
 struct Recorder(gpui::WeakEntity<Timeline>);
 impl gpui::Global for Recorder {}
