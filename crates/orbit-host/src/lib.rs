@@ -4877,10 +4877,41 @@ fn clear_audio_in_output_snapshot(snapshot: &Value) -> Result<Value, String> {
     Ok(snapshot)
 }
 
-fn clear_all_in_output_snapshot(snapshot: &Value) -> Result<(Value, Value), String> {
-    let before = snapshot
+/// Takes the content of one layer off the output, as the clear buttons of the app do.
+fn clear_layer_in_output_snapshot(snapshot: &Value, layer: &str) -> Result<(Value, Value), String> {
+    let mut next = snapshot.clone();
+    match layer {
+        "slide" => {
+            clear_groups::clear_patch(&mut next, layer);
+            next["presentationNextAnchor"] = Value::Null;
+        }
+        "media" | "music" | "messages" => clear_groups::clear_patch(&mut next, layer),
+        "announcements" => next["announcements"] = Value::Null,
+        "props" => {
+            next["livePropIds"] = json!([]);
+            next["remotePropDeadlines"] = json!({});
+        }
+        _ => return Err("The layer is not supported.".into()),
+    }
+    let patch = output_snapshot_patch(snapshot, &next)?;
+    Ok((next, patch))
+}
+
+fn output_snapshot_patch(before: &Value, next: &Value) -> Result<Value, String> {
+    let before = before
         .as_object()
         .ok_or("Cached output scene snapshot must be an object.")?;
+    Ok(next
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(key, value)| before.get(*key) != Some(*value))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect::<serde_json::Map<_, _>>()
+        .into())
+}
+
+fn clear_all_in_output_snapshot(snapshot: &Value) -> Result<(Value, Value), String> {
     let mut next = snapshot.clone();
     let default;
     let group = if let Some(group) = snapshot.get("clearAll").filter(|group| !group.is_null()) {
@@ -4898,14 +4929,8 @@ fn clear_all_in_output_snapshot(snapshot: &Value) -> Result<(Value, Value), Stri
             next["backgroundSelectionId"] = id.clone();
         }
     }
-    let patch = next
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter(|(key, value)| before.get(*key) != Some(*value))
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect();
-    Ok((next, Value::Object(patch)))
+    let patch = output_snapshot_patch(snapshot, &next)?;
+    Ok((next, patch))
 }
 
 fn replace_output_snapshot_screen_config(
@@ -5346,8 +5371,8 @@ pub(crate) fn execute_native_remote_command(
     ) {
         return remote_controls::execute(app, state, command, payload);
     }
-    if command == "clearLayer" {
-        return execute_native_remote_clear_layer(app, state, payload);
+    if command == "clearLayer" && payload["layer"] == "videoInput" {
+        return remote_controls::execute(app, state, "videoInputClear", payload);
     }
     if matches!(command, "nextSlide" | "previousSlide") {
         return execute_native_remote_slide_navigation(
@@ -5359,7 +5384,7 @@ pub(crate) fn execute_native_remote_command(
             None,
         );
     }
-    if command != "clearAll" {
+    if !matches!(command, "clearAll" | "clearLayer") {
         return Err("The native remote command handler does not support this command.".to_string());
     }
 
@@ -5388,7 +5413,12 @@ pub(crate) fn execute_native_remote_command(
     {
         return Err("The output is switching workspaces.".into());
     }
-    let (snapshot, renderer_patch) = clear_all_in_output_snapshot(&cached_snapshot)?;
+    let (snapshot, renderer_patch) = if command == "clearLayer" {
+        let layer = payload["layer"].as_str().ok_or("A layer is required.")?;
+        clear_layer_in_output_snapshot(&cached_snapshot, layer)?
+    } else {
+        clear_all_in_output_snapshot(&cached_snapshot)?
+    };
     let changed = snapshot != cached_snapshot;
     let (revision, pending_rss_urls) = commit_native_output_snapshot(
         state,
@@ -5402,7 +5432,7 @@ pub(crate) fn execute_native_remote_command(
     schedule_output_rss_refreshes(app, pending_rss_urls);
 
     // The renderer remains the authoring surface. Let it adopt the committed
-    // native revision without replaying clearAll. This event is intentionally
+    // native revision without replaying the clear. This event is intentionally
     // independent from automation-session lifetime and is emitted only after
     // the output coordinator lock has been released.
     if changed {
@@ -5897,126 +5927,6 @@ fn remote_json_truthy(value: Option<&Value>) -> bool {
         Some(Value::String(value)) => !value.is_empty(),
         Some(Value::Array(_)) | Some(Value::Object(_)) => true,
     }
-}
-
-fn execute_native_remote_clear_layer(
-    app: &Host,
-    state: &AppState,
-    payload: &Value,
-) -> Result<Value, String> {
-    let layer_id = native_remote_layer_id(payload)?;
-    if layer_id == "videoInput" {
-        return remote_controls::execute(app, state, "videoInputClear", payload);
-    }
-    let mutation = json!({ "type": "clearLookLayer", "layerId": layer_id });
-    let persisted =
-        mutate_remote_screen_config(app, state, mutation, payload["workspacePath"].as_str())?;
-    let screen_config = persisted.get("screenConfig").cloned().ok_or_else(|| {
-        "Native screen mutation did not return a screen configuration.".to_string()
-    })?;
-    let persisted_changed = persisted
-        .get("changed")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-
-    let rss_snapshot = state
-        .rss_output
-        .lock()
-        .map_err(|_| "Output RSS state is unavailable.".to_string())?
-        .snapshot();
-    let mut snapshot_state = lock_output_snapshot_state(&state.output_snapshot)?;
-    let mut output_changed = false;
-    let mut pending_rss_urls = Vec::new();
-    let output_revision = if let Some(cached) = snapshot_state.cache.as_ref() {
-        let snapshot = replace_output_snapshot_screen_config(&cached.snapshot, screen_config)?;
-        output_changed = snapshot != cached.snapshot;
-        let (revision, pending) = commit_native_output_snapshot(
-            state,
-            &mut snapshot_state,
-            snapshot,
-            &rss_snapshot,
-            None,
-            None,
-        )?;
-        pending_rss_urls = pending;
-        revision
-    } else {
-        snapshot_state.revision
-    };
-    drop(snapshot_state);
-    schedule_output_rss_refreshes(app, pending_rss_urls);
-
-    let changed = persisted_changed || output_changed;
-    Ok(json!({
-        "ok": true,
-        "status": if changed { "applied" } else { "unchanged" },
-        "changed": changed,
-        "revision": output_revision,
-        "settingsRevision": persisted.get("settingsRevision").cloned().unwrap_or(Value::Null),
-        "workspaceRevision": persisted.get("revision").cloned().unwrap_or(Value::Null),
-    }))
-}
-
-fn native_remote_layer_id(payload: &Value) -> Result<&str, String> {
-    payload
-        .get("layer")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| "A layer is required.".to_string())
-}
-
-fn mutate_remote_screen_config(
-    app: &Host,
-    state: &AppState,
-    mutation: Value,
-    expected_workspace: Option<&str>,
-) -> Result<Value, String> {
-    for attempt in 0..3 {
-        let workspace_path = state
-            .active_workspace
-            .lock()
-            .map_err(|_| "Workspace state is unavailable.".to_string())?
-            .clone();
-        if expected_workspace.is_some_and(|expected| {
-            workspace_path.as_ref().and_then(|path| path.to_str()) != Some(expected)
-        }) {
-            return Err("The workspace has changed. Read the current workspace catalog.".into());
-        }
-        let settings_revision = state
-            .settings_revision
-            .lock()
-            .map_err(|_| "Settings state is unavailable.".to_string())?
-            .current;
-        let workspace_revision = if let Some(path) = workspace_path.as_ref() {
-            json!(lock_workspace_io(state)?.revision(path))
-        } else {
-            Value::Null
-        };
-        let requested_workspace = workspace_path
-            .as_ref()
-            .map(|path| json!(path.to_string_lossy().to_string()))
-            .unwrap_or(Value::Null);
-
-        match mutate_screen_config(
-            app,
-            state,
-            requested_workspace,
-            mutation.clone(),
-            settings_revision,
-            workspace_revision,
-        ) {
-            Ok(result) => return Ok(result),
-            Err(error)
-                if attempt < 2
-                    && (error.contains("Workspace changed since revision")
-                        || error.contains("Settings changed since revision")
-                        || error.contains("workspace is no longer active")
-                        || error.contains("workspace is not the active")) => {}
-            Err(error) => return Err(error),
-        }
-    }
-    unreachable!("bounded screen mutation retry must return")
 }
 
 fn commit_native_output_snapshot(
