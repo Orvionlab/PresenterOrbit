@@ -317,6 +317,11 @@ impl Host {
         })
     }
 
+    /// Repeats the slide on air on the linked computers after an operator cue.
+    pub fn share_live_slide(&self) -> Result<(), String> {
+        crate::network_link_commands::share_live_slide(self)
+    }
+
     /// Operator cue commands share the native coordinator used by Remote, without network dispatch.
     pub fn execute_cue_command(&self, command: &str, payload: &Value) -> Result<Value, String> {
         if !matches!(

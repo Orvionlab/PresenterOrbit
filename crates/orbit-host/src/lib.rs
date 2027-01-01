@@ -5571,6 +5571,11 @@ pub(crate) fn advance_live_build(
     else {
         return Ok(None);
     };
+    start_live_build(snapshot, next_step).map(Some)
+}
+
+/// Shows the builds of the slide on air up to this step.
+pub(crate) fn start_live_build(snapshot: &Value, next_step: u64) -> Result<(Value, Value), String> {
     let started_at_ms = Utc::now().timestamp_millis();
     let timeline_started_at_ms = snapshot["timelineStartedAtMs"]
         .as_i64()
@@ -5595,7 +5600,7 @@ pub(crate) fn advance_live_build(
                 .expect("a build patch is an object")
                 .clone(),
         );
-    Ok(Some((next, patch)))
+    Ok((next, patch))
 }
 
 fn navigate_remote_slide_in_output_snapshot(

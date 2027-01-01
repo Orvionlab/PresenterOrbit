@@ -451,7 +451,8 @@ fn execute_resolved(
     };
     let mut staged = registry.clone();
     // A click on the slide on air runs its next build before the click takes the slide again.
-    let on_air = payload["advanceBuilds"] == true
+    let linked_step = payload["buildStep"].as_u64();
+    let on_air = (payload["advanceBuilds"] == true || linked_step.is_some())
         && [
             ("liveItemId", "presentationId"),
             ("liveSlideId", "slideId"),
@@ -460,10 +461,13 @@ fn execute_resolved(
         ]
         .iter()
         .all(|(live, target)| cached[*live] == payload[*target]);
-    let build = if on_air {
-        crate::advance_live_build(&cached, &cached["liveSlide"])?
-    } else {
-        None
+    let build = match linked_step.filter(|_| on_air) {
+        Some(step) if step > cached["liveBuildStep"].as_u64().unwrap_or(0) => {
+            Some(crate::start_live_build(&cached, step)?)
+        }
+        Some(_) => Some((cached.clone(), json!({}))),
+        None if on_air => crate::advance_live_build(&cached, &cached["liveSlide"])?,
+        None => None,
     };
     let advances_build = build.is_some();
     let (mut next, mut patch) = match build.map_or_else(
@@ -487,6 +491,13 @@ fn execute_resolved(
             )
         }
     };
+    if let Some(step) = linked_step.filter(|_| !advances_build) {
+        let (built, steps) = crate::start_live_build(&next, step)?;
+        next = built;
+        if let (Some(patch), Some(steps)) = (patch.as_object_mut(), steps.as_object()) {
+            patch.extend(steps.clone());
+        }
+    }
     if let Some(transition) = operator
         .filter(|_| !advances_build)
         .and_then(|cue| cue.slide_transition)

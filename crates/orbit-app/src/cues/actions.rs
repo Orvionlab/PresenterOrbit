@@ -269,8 +269,6 @@ pub(crate) fn run_native(
     let publish = !cx
         .try_global::<crate::automation::remote::Suppressed>()
         .is_some_and(|s| s.0);
-    let mut live = (*runtime.output.read(cx).live).clone();
-    let workspace = runtime.content.read(cx).workspace.clone();
     let lanes = runtime.lanes.clone();
     let execute = move || {
         let mut payload = payload;
@@ -316,18 +314,12 @@ pub(crate) fn run_native(
             }
         }
         if response["changed"] == true && publish {
-            if let Some(patch) = response["patch"].as_object() {
-                live.as_object_mut()
-                    .ok_or("Live state must be an object.")?
-                    .extend(patch.clone());
-            }
-            if let Some(cue) = orbit_host::network_link_cue::cue(&workspace, &live)? {
-                let args = vec![json!(expected), cue];
-                if before_save {
-                    drop(lanes.command(&expected, move || host.invoke("sendNetworkLinkCue", args)));
-                } else {
-                    host.invoke("sendNetworkLinkCue", args)?;
-                }
+            if before_save {
+                drop(lanes.command(&expected, move || {
+                    host.share_live_slide().map(|()| Value::Null)
+                }));
+            } else {
+                host.share_live_slide()?;
             }
         }
         Ok(response)

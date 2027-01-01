@@ -79,11 +79,16 @@ pub enum NetworkLinkCue {
         playlist_index: u32,
         entry_index: u32,
         slide_index: u32,
+        /// The last build shown of a slide that stays on air; a slide that is taken carries none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        build_step: Option<u64>,
     },
     Library {
         library_index: u32,
         presentation_index: u32,
         slide_index: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        build_step: Option<u64>,
     },
     Media {
         bin_index: u32,
@@ -833,33 +838,48 @@ pub(crate) fn map_cue_with_snapshot(
     cue: &NetworkLinkCue,
     snapshot: Option<&Value>,
 ) -> Result<Value, String> {
-    match cue {
+    let (mut payload, build_step) = match cue {
         NetworkLinkCue::Playlist {
             playlist_index,
             entry_index,
             slide_index,
-        } => map_playlist_cue(
-            workspace,
-            workspace_path,
-            *playlist_index,
-            *entry_index,
-            *slide_index,
+            build_step,
+        } => (
+            map_playlist_cue(
+                workspace,
+                workspace_path,
+                *playlist_index,
+                *entry_index,
+                *slide_index,
+            )?,
+            build_step,
         ),
         NetworkLinkCue::Library {
             library_index,
             presentation_index,
             slide_index,
-        } => map_library_cue(
-            workspace,
-            workspace_path,
-            *library_index,
-            *presentation_index,
-            *slide_index,
+            build_step,
+        } => (
+            map_library_cue(
+                workspace,
+                workspace_path,
+                *library_index,
+                *presentation_index,
+                *slide_index,
+            )?,
+            build_step,
         ),
         NetworkLinkCue::Media { .. } | NetworkLinkCue::ShowControl { .. } => {
-            crate::network_link_controls::map_cue(workspace, workspace_path, cue, snapshot)
+            return crate::network_link_controls::map_cue(workspace, workspace_path, cue, snapshot)
         }
+    };
+    if let Some(step) = build_step {
+        if !(1..=9_007_199_254_740_991).contains(step) {
+            return Err("Network Link build step is invalid.".into());
+        }
+        payload["buildStep"] = json!(step);
     }
+    Ok(payload)
 }
 
 fn map_playlist_cue(
@@ -1097,6 +1117,20 @@ pub fn receive_and_apply(app: &Host, body: &[u8]) -> Result<Value, String> {
         crate::execute_native_remote_command(app, command, &payload)
     };
     let mut result = applied?;
+    if !announcement
+        && matches!(command, "playlistCue" | "libraryCue")
+        && payload["buildStep"].is_null()
+        && result["ok"] == true
+    {
+        // The computer that took the slide also takes the slide its timer advances to.
+        let live_key = json!(format!(
+            "{}:{}:{}",
+            payload["presentationId"].as_str().unwrap_or_default(),
+            payload["slideId"].as_str().unwrap_or_default(),
+            payload["cueInstanceId"].as_str().unwrap_or_default()
+        ));
+        crate::cancel_slide_completion(state, live_key)?;
+    }
     if result.get("ok").and_then(Value::as_bool) != Some(true) {
         return Err(result
             .get("error")

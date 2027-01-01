@@ -103,7 +103,7 @@ pub fn run(app: &Host, state: &AppState, method: &str, args: &[Value]) -> Result
     }
 }
 
-/// Repeats the slide a remote command put live on the linked computers.
+/// Repeats the slide on air and its builds on the linked computers.
 pub(crate) fn share_live_slide(app: &Host) -> Result<(), String> {
     let state = app.state::<AppState>();
     if !state
