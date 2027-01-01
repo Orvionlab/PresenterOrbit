@@ -1624,7 +1624,7 @@ impl AppView {
                     cx.notify();
                 });
             }
-            "output:display-error" => {
+            "output:display-error" | "output:job-restricted" => {
                 self.runtime.output.update(cx, |output, cx| {
                     output.device_error = payload.as_str().map(str::to_string);
                     cx.notify();

@@ -284,6 +284,10 @@ pub fn start_output_link_with(
                 "output-link-error",
                 orbit_host::diagnostics::LogLevel::Error,
             )),
+            "output:job-restricted" => Some((
+                "output-job-restricted",
+                orbit_host::diagnostics::LogLevel::Info,
+            )),
             "output:link-changed" => {
                 Some(("output-link-state", orbit_host::diagnostics::LogLevel::Info))
             }

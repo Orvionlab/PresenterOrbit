@@ -119,16 +119,16 @@ impl Spawner for ProcessSpawner {
                 Ok(child) => Ok(Box::new(child)),
                 // ERROR_ACCESS_DENIED: the job forbids breakaway, so the output process stays in the job.
                 Err(error) if error.raw_os_error() == Some(5) => {
-                    (self.events)(
-                        "output:display-error",
-                        json!("The output process could not leave this application's job object, so it ends when the job ends."),
-                    );
                     let mut command = self.command(directory)?;
                     command.creation_flags(detached);
-                    command
+                    let child = command
                         .spawn()
-                        .map(|child| Box::new(child) as Box<dyn Spawned>)
-                        .map_err(|error| format!("The output process could not start: {error}"))
+                        .map_err(|error| format!("The output process could not start: {error}"))?;
+                    (self.events)(
+                        "output:job-restricted",
+                        json!("The output process could not leave this application's job object, so it ends when the job ends."),
+                    );
+                    Ok(Box::new(child))
                 }
                 Err(error) => Err(format!("The output process could not start: {error}")),
             }
@@ -185,8 +185,6 @@ struct Inner {
     changed: Condvar,
     next_id: AtomicU64,
     quitting: AtomicBool,
-    /// Whether the first attempt to connect has ended.
-    tried: AtomicBool,
 }
 
 pub struct OutputLink {
@@ -305,13 +303,13 @@ impl Inner {
         connection.closed.store(true, Ordering::Release);
         // Other requests can still own the writer; close both halves to unblock them and release the lease.
         let _ = stream.shutdown(Shutdown::Both);
-        for (_, waiter) in connection.waiters.locked().drain() {
-            let _ = waiter.send(Err(format!(
-                "The output process connection closed: {error}"
-            )));
-        }
+        // Record the disconnect before a waiting caller can report it again through the status line.
+        let message = format!("The output process connection closed: {error}");
         if !self.quitting() {
-            self.fail(format!("The output process connection closed: {error}"));
+            self.fail(&message);
+        }
+        for (_, waiter) in connection.waiters.locked().drain() {
+            let _ = waiter.send(Err(message.clone()));
         }
         let _guard = self.state.locked();
         self.changed.notify_all();
@@ -377,7 +375,6 @@ impl Inner {
             if let Ok(Attach::Attached(connection)) = &attach {
                 self.state.locked().connection = Some(connection.clone());
             }
-            self.tried.store(true, Ordering::Release);
             match attach {
                 Ok(Attach::Attached(connection)) => {
                     attempt = 0;
@@ -448,7 +445,6 @@ impl OutputLink {
             changed: Condvar::new(),
             next_id: AtomicU64::new(1),
             quitting: AtomicBool::new(false),
-            tried: AtomicBool::new(false),
         });
         let supervisor = inner.clone();
         let handle = std::thread::Builder::new()
@@ -459,12 +455,6 @@ impl OutputLink {
             inner,
             supervisor: Mutex::new(Some(handle)),
         })
-    }
-
-    /// Before the first attempt to connect has ended, a missing connection is not an error yet. A failed attempt
-    /// is reported as `output:link-error`, and attaching sends the scene again.
-    pub fn starting(&self) -> bool {
-        !self.inner.tried.load(Ordering::Acquire)
     }
 
     pub fn attached(&self) -> bool {

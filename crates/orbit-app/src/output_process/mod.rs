@@ -36,11 +36,6 @@ impl OutputRoute {
         Ok(true)
     }
 
-    /// Whether the first connection is still being made, so that a missing one is no error yet.
-    pub fn starting(&self) -> bool {
-        self.0.get().is_none_or(|link| link.starting())
-    }
-
     pub fn shutdown(&self) {
         use crate::locked::Locked;
 

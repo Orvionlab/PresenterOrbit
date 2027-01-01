@@ -904,7 +904,8 @@ pub fn sync(runtime: &Runtime, cx: &mut App) {
         // local host, which feeds the previews and the model, then follows it.
         let mut program_video_clocks = None;
         let (snapshot, mut adopted, link_error) = match &link {
-            Some(Some(link)) if !link.starting() => {
+            // Reattaching invalidates the scene and sends the latest snapshot again.
+            Some(Some(link)) if link.attached() => {
                 let mut remote = remote
                     .lock()
                     .map_err(|_| "The output link protocol is unavailable.")?;
