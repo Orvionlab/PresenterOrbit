@@ -539,7 +539,17 @@ impl Panels {
             match &result {
                 Ok(()) => {
                     if let Some(editor) = &mut self.editor {
-                        editor.original = saved;
+                        let original = std::mem::replace(&mut editor.original, saved);
+                        let saved = &editor.original;
+                        if !original.is_null()
+                            && ["text", "tokenValues"]
+                                .iter()
+                                .any(|field| original[field] != saved[field])
+                        {
+                            let action =
+                                json!({"type":"message-definition","targetId":saved["id"]});
+                            crate::cues::actions::share_action(&self.runtime, action, cx);
+                        }
                     }
                 }
                 Err(error) if error.contains(super::save::STALE_REVISION) => {

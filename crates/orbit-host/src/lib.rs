@@ -572,6 +572,7 @@ fn bridge_invoke_inner(
         "startCapture" => capture_commands::start_capture(app, state, &args),
         "stopCapture" => capture_commands::stop_capture_action(state, &args),
         "getCaptureStatus" => capture_commands::capture_status(state),
+        "acceptCaptureStatus" => capture_commands::accept_status(state, argument(&args, 0)?),
         "getTransitionCatalog" => Ok(native_transitions::catalog_value()),
         "getMediaEffectCatalog" => Ok(native_media_effects::catalog_value()),
         "listMissingMedia" => list_missing_media(state, &args),
@@ -1738,6 +1739,8 @@ pub struct ProgramPlayback {
     pub control: fn(&Host, Value) -> Result<Value, String>,
     /// Opens a feed of the pictures that the program shows.
     pub pictures: fn(&Host) -> ProgramPicture,
+    /// Runs `startCaptureResolved` or `stopCapture` where the program is drawn.
+    pub capture: fn(&Host, &str, Vec<Value>) -> Result<Value, String>,
 }
 
 fn control_playback(app: &Host, state: &AppState, value: Value) -> Result<Value, String> {

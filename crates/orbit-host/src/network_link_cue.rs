@@ -66,11 +66,35 @@ pub(crate) fn action(
     action: &Value,
 ) -> Result<Option<Value>, String> {
     let details = &action["details"];
+    let control =
+        |control: &str| json!({"type":"showControl","control":control,"action":action["value"]});
+    match action["type"].as_str() {
+        Some("stage-message") => {
+            let mut cue = control("stageMessage");
+            if action["value"] == "edit" {
+                cue["values"] = json!({"text": action["text"]});
+            }
+            return Ok(Some(cue));
+        }
+        Some("ticker") if action["value"] != "play" => {
+            let mut cue = control("ticker");
+            if action["value"] == "seek" {
+                cue["values"] = json!({"seconds": action["seconds"]});
+            }
+            return Ok(Some(cue));
+        }
+        Some("playlist-header") => return playlist_header(workspace, action).map(Some),
+        _ => {}
+    }
     let (control, field) = match action["type"].as_str() {
         Some("macro") => ("macro", "macros"),
         Some("prop") => ("prop", "props"),
-        Some("timer") => ("timer", "countdownTimers"),
-        Some("message") => ("message", "messages"),
+        Some("timer" | "timer-definition") => ("timer", "countdownTimers"),
+        Some("message" | "message-definition") => ("message", "messages"),
+        Some("stage-layout") => ("stageLayout", "stageLayouts"),
+        Some("audience-look") => ("audienceLook", "audienceLooks"),
+        Some("capture") => ("capture", "recordingPresets"),
+        Some("ticker") => ("ticker", "tickers"),
         Some("clear") if action["targetLayer"] == "messages" => {
             return Ok(Some(
                 json!({"type":"showControl","control":"message","action":"clear"}),
@@ -94,6 +118,24 @@ pub(crate) fn action(
         .ok_or_else(|| format!("Network Link {control} position is unavailable."))?;
     let (operation, values) = match control {
         "macro" => ("trigger", None),
+        "audienceLook" => ("activate", None),
+        "ticker" => ("play", None),
+        "stageLayout" => (
+            "assign",
+            Some(json!({"screenIndex": action["screenIndex"]})),
+        ),
+        "capture" => {
+            // A live stream goes to the audience of its own computer's account.
+            if target["capture"]["streamUrl"].is_string() {
+                return Ok(None);
+            }
+            if action["value"] == "stop" {
+                return Ok(Some(
+                    json!({"type":"showControl","control":"capture","action":"stop"}),
+                ));
+            }
+            ("start", None)
+        }
         "clear" => {
             let groups = workspace[field].as_array().map(Vec::as_slice);
             // Every computer has its own Clear All, wherever it is in the list.
@@ -104,6 +146,18 @@ pub(crate) fn action(
             }
             ("group", None)
         }
+        "timer" if action["type"] == "timer-definition" => (
+            "configure",
+            Some(json!({
+                "type": target["type"].as_str().unwrap_or("countdown"),
+                "durationSeconds": target["durationSeconds"],
+                "targetTimeSeconds": target["targetTimeSeconds"],
+                "elapsedStartSeconds": target["elapsedStartSeconds"],
+                "elapsedEndSeconds": target["elapsedEndSeconds"],
+                "allowsOverrun": target["allowsOverrun"] == true,
+                "format": target["format"],
+            })),
+        ),
         "timer" => {
             let operation = action["value"].as_str().unwrap_or("start");
             let values = (operation == "increment")
@@ -133,6 +187,21 @@ pub(crate) fn action(
                         .then(|| (position.to_string(), value.clone()))
                 })
                 .collect::<serde_json::Map<_, _>>();
+            if action["type"] == "message-definition" {
+                let of_tokens = |field: &str| {
+                    let tokens = target["tokens"].as_array().into_iter().flatten();
+                    tokens.map(|token| token[field].clone()).collect::<Vec<_>>()
+                };
+                let values = json!({
+                    "text": target["text"],
+                    "tokenValues": values,
+                    "tokenNames": of_tokens("name"),
+                    "tokenTypes": of_tokens("type"),
+                });
+                return Ok(Some(
+                    json!({"type":"showControl","control":control,"index":index,"action":"configure","values":values}),
+                ));
+            }
             (
                 "show",
                 (!values.is_empty()).then(|| json!({"tokenValues": values})),
@@ -144,6 +213,22 @@ pub(crate) fn action(
         cue["values"] = values;
     }
     Ok(Some(cue))
+}
+
+fn playlist_header(workspace: &impl crate::WorkspaceRead, action: &Value) -> Result<Value, String> {
+    let position = |list: &Value, id: &Value| {
+        list.as_array()
+            .and_then(|list| list.iter().position(|entry| entry["id"] == *id))
+            .ok_or("Network Link playlist header position is unavailable.")
+    };
+    let playlist = position(&workspace["playlist"], &action["playlistId"])?;
+    let entry = position(
+        &workspace["playlist"][playlist]["items"],
+        &action["entryId"],
+    )?;
+    Ok(
+        json!({"type":"showControl","control":"playlistHeader","index":playlist,"action":"trigger","values":{"entryIndex":entry}}),
+    )
 }
 
 /// A file can be in several bins: the one the operator took it from names the position.
@@ -161,5 +246,9 @@ fn media(workspace: &impl crate::WorkspaceRead, action: &Value) -> Result<Value,
         .chain(bins())
         .find_map(|(index, bin)| Some((index, position(bin)?)))
         .ok_or("Network Link media position is unavailable.")?;
-    Ok(json!({"type":"media","binIndex":bin,"itemIndex":item,"action":action["value"]}))
+    let mut cue = json!({"type":"media","binIndex":bin,"itemIndex":item,"action":action["value"]});
+    if action["value"] == "seek" {
+        cue["position"] = action["position"].clone();
+    }
+    Ok(cue)
 }

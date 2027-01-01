@@ -98,9 +98,16 @@ impl Panels {
         });
         if let Some((id, patch, edit)) = pending {
             edit.update(cx, |edit, _| edit.attempted = Some(patch.clone()));
+            let renamed_only = patch
+                .as_object()
+                .is_some_and(|patch| patch.keys().all(|key| key == "name"));
             self.mutate_timer(
                 json!({"type": "update", "timerId": id, "patch": patch}),
-                move |_, response, cx| {
+                move |this, response, cx| {
+                    if !renamed_only {
+                        let action = json!({"type": "timer-definition", "targetId": id});
+                        crate::cues::actions::share_action(&this.runtime, action, cx);
+                    }
                     let Some(saved) = response["workspace"]["countdownTimers"]
                         .as_array()
                         .and_then(|timers| timers.iter().find(|timer| timer["id"] == id))

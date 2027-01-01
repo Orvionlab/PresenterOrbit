@@ -343,7 +343,7 @@ impl CapturePreset {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptureStatus {
     pub active: bool,

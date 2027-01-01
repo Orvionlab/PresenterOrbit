@@ -6,6 +6,7 @@ use crate::network_link::{NetworkLinkCue, NetworkLinkMediaAction, NetworkLinkSho
 
 const MAX_TOKEN_VALUES: usize = 64;
 const MAX_TEXT_CHARS: usize = 2000;
+const MAX_STAGE_TEXT_CHARS: usize = 10_000;
 
 pub(crate) fn map_cue(
     workspace: &Value,
@@ -18,12 +19,14 @@ pub(crate) fn map_cue(
             bin_index,
             item_index,
             action,
+            position,
         } => map_media(
             workspace,
             workspace_path,
             *bin_index,
             *item_index,
             *action,
+            *position,
             snapshot,
         ),
         NetworkLinkCue::ShowControl {
@@ -52,6 +55,7 @@ fn map_media(
     bin_index: u32,
     item_index: u32,
     action: NetworkLinkMediaAction,
+    position: Option<f64>,
     snapshot: Option<&Value>,
 ) -> Result<Value, String> {
     let bins = crate::remote_media::catalog(workspace)?;
@@ -71,12 +75,21 @@ fn map_media(
         NetworkLinkMediaAction::Play => "play",
         NetworkLinkMediaAction::Pause => "pause",
         NetworkLinkMediaAction::Stop => "stop",
+        NetworkLinkMediaAction::Seek => "seek",
     };
+    if position.is_some() != (action == "seek")
+        || position.is_some_and(|position| !(0.0..=1.0).contains(&position))
+    {
+        return Err("Network Link needs a position between 0 and 1 for a seek only.".into());
+    }
     let workspace_path = workspace_path
         .to_str()
         .ok_or("Workspace path must be valid Unicode for Network Link.")?;
     let mut payload =
         json!({"command":"media","workspacePath":workspace_path,"id":id,"action":action});
+    if let Some(position) = position {
+        payload["position"] = json!(position);
+    }
     if action != "trigger" {
         if let Some(snapshot) = snapshot {
             let (target, selection) = if item["type"] == "audio" {
@@ -199,6 +212,107 @@ fn map_show_control(
                 ),
                 _ => Err("Unsupported Network Link clear action.".into()),
             }
+        }
+        NetworkLinkShowControl::AudienceLook => {
+            let look = indexed(workspace, "audienceLooks", index, "audience look")?;
+            let id = target_id(look, "audience look")?;
+            if action != "activate" || values.is_some() {
+                return Err("Network Link audience look must be activate without values.".into());
+            }
+            Ok(json!({"command":"audienceLook","workspacePath":workspace_path,"id":id}))
+        }
+        NetworkLinkShowControl::StageMessage => {
+            if index.is_some() || (action != "edit" && values.is_some()) {
+                return Err("Network Link stage message accepts only the text of an edit.".into());
+            }
+            let mut payload =
+                json!({"command":"stageMessage","workspacePath":workspace_path,"action":action});
+            match action {
+                "edit" => {
+                    let values = values_object(values, &["text"])?;
+                    let text = values.get("text").unwrap_or(&Value::Null);
+                    payload["text"] = json!(bounded_string(
+                        text,
+                        MAX_STAGE_TEXT_CHARS,
+                        "Stage message text"
+                    )?);
+                }
+                "show" | "hide" | "clear" => {}
+                _ => return Err("Unsupported Network Link stage message action.".into()),
+            }
+            Ok(payload)
+        }
+        NetworkLinkShowControl::Capture => {
+            if values.is_some() {
+                return Err("Network Link recording does not accept values.".into());
+            }
+            match action {
+                "start" => {
+                    let preset = indexed(workspace, "recordingPresets", index, "recording preset")?;
+                    let id = target_id(preset, "recording preset")?;
+                    if preset["capture"]["streamUrl"].is_string() {
+                        return Err("Network Link does not start a live stream.".into());
+                    }
+                    Ok(
+                        json!({"command":"capture","workspacePath":workspace_path,"action":"start","id":id}),
+                    )
+                }
+                "stop" if index.is_none() => {
+                    Ok(json!({"command":"capture","workspacePath":workspace_path,"action":"stop"}))
+                }
+                _ => Err("Unsupported Network Link recording action.".into()),
+            }
+        }
+        NetworkLinkShowControl::Ticker => {
+            let mut payload =
+                json!({"command":"ticker","workspacePath":workspace_path,"type":action});
+            if (action == "play") != index.is_some() || (action != "seek" && values.is_some()) {
+                return Err("Network Link ticker index or values do not match the action.".into());
+            }
+            match action {
+                "play" => {
+                    let ticker = indexed(workspace, "tickers", index, "ticker")?;
+                    payload["id"] = json!(target_id(ticker, "ticker")?);
+                    return Ok(payload);
+                }
+                "seek" => {
+                    let values = values_object(values, &["seconds"])?;
+                    payload["seconds"] =
+                        json!(finite_number(values.get("seconds"), "Ticker position")?);
+                }
+                "pause" | "resume" | "clear" => {}
+                _ => return Err("Unsupported Network Link ticker action.".into()),
+            }
+            if snapshot.is_some() {
+                // The ticker that runs here has a generation of its own.
+                let live = crate::native_ticker::snapshot(Path::new(workspace_path))?;
+                payload["generation"] = live
+                    .get("generation")
+                    .cloned()
+                    .ok_or("No ticker is running on this receiver.")?;
+            }
+            Ok(payload)
+        }
+        NetworkLinkShowControl::PlaylistHeader => {
+            let playlist = indexed(workspace, "playlist", index, "playlist")?;
+            if action != "trigger" {
+                return Err("Unsupported Network Link playlist header action.".into());
+            }
+            let values = values_object(values, &["entryIndex"])?;
+            let entry = values
+                .get("entryIndex")
+                .and_then(Value::as_u64)
+                .and_then(|index| playlist["items"].get(usize::try_from(index).ok()?))
+                .ok_or("Network Link playlist header position is unavailable.")?;
+            if !entry["actions"]
+                .as_array()
+                .is_some_and(|actions| !actions.is_empty())
+            {
+                return Err("Network Link playlist header has no actions on this receiver.".into());
+            }
+            Ok(
+                json!({"command":"playlistHeader","workspacePath":workspace_path,"playlistId":target_id(playlist, "playlist")?,"playlistEntryId":target_id(entry, "playlist header")?}),
+            )
         }
         NetworkLinkShowControl::StageLayout => {
             let layout = indexed(workspace, "stageLayouts", index, "stage layout")?;
@@ -605,7 +719,7 @@ fn target_id<'a>(entry: &'a Value, label: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("Network Link {label} identity is invalid."))
 }
 
-fn stage_screen_ids(snapshot: &Value) -> Result<Vec<String>, String> {
+pub(crate) fn stage_screen_ids(snapshot: &Value) -> Result<Vec<String>, String> {
     let config = snapshot
         .get("screenConfig")
         .and_then(Value::as_object)

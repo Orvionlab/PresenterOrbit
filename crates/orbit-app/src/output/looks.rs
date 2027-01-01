@@ -74,6 +74,10 @@ pub fn activate(
     orbit_host::audience_looks::activation_patches(configs, &look)?;
     crate::settings::complete_audience_look(&mut look, configs);
     apply(runtime, configs, &look, cx)?;
+    if !crate::automation::announcements::linked(cx) {
+        let action = json!({"type": "audience-look", "targetId": id});
+        crate::cues::actions::share_action(runtime, action, cx);
+    }
     runtime.output.update(cx, |output, cx| {
         output.audience_look = Some(LiveLook {
             current: look.clone(),

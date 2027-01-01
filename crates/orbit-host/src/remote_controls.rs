@@ -264,8 +264,10 @@ pub(crate) fn validate_target(
         return crate::remote_definitions::validate_persisted(workspace, payload);
     }
     let field = match payload["command"].as_str() {
-        // The app resolves the exact occurrence of an announcement cue.
-        Some("libraryCue" | "playlistCue" | "announcement" | "timelineAction") => return Ok(()),
+        // The app resolves the exact occurrence of an announcement cue or a playlist header.
+        Some(
+            "libraryCue" | "playlistCue" | "announcement" | "timelineAction" | "playlistHeader",
+        ) => return Ok(()),
         Some("audienceLook") => "audienceLooks",
         Some("prop") if matches!(payload["action"].as_str(), Some("show" | "clear")) => "props",
         Some("prop") => return Err("Prop requires show or clear.".into()),

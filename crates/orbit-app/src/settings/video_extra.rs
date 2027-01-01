@@ -228,7 +228,8 @@ impl SettingsView {
                 .on_change(move |value, _, cx| {
                     let screen = screen.clone();
                     weak.update(cx, |view, cx| {
-                        view.update_screen(&screen, json!({"stageLayoutId": value}), cx)
+                        view.update_screen(&screen, json!({"stageLayoutId": value}), cx);
+                        crate::automation::stage::share_layout(&view.runtime, &screen, &value, cx);
                     })
                     .ok();
                 }),

@@ -102,6 +102,9 @@ impl Tickers {
         let runtime = self.runtime.clone();
         let path = runtime.content.read(cx).workspace_path.clone();
         let before = runtime.content.read(cx).workspace["tickers"].clone();
+        let shared = (method == "controlTicker").then(|| {
+            json!({"type":"ticker","targetId":payload["id"],"value":payload["type"],"seconds":payload["seconds"]})
+        });
         cx.spawn(async move |this, cx| {
             let result = if method == "saveTickers" {
                 call_workspace(&runtime, cx, move |host, revision| {
@@ -118,6 +121,9 @@ impl Tickers {
             };
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
+                if let Some(action) = shared.filter(|_| result.is_ok()) {
+                    crate::cues::actions::share_action(&this.runtime, action, cx);
+                }
                 match result {
                     Err(e) => this.status = e,
                     Ok(v) => match method {

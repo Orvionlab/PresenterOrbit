@@ -54,6 +54,7 @@ pub enum NetworkLinkMediaAction {
     Play,
     Pause,
     Stop,
+    Seek,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
@@ -66,6 +67,11 @@ pub enum NetworkLinkShowControl {
     StageLayout,
     Announcement,
     Clear,
+    AudienceLook,
+    StageMessage,
+    Capture,
+    Ticker,
+    PlaylistHeader,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -100,6 +106,9 @@ pub enum NetworkLinkCue {
         bin_index: u32,
         item_index: u32,
         action: NetworkLinkMediaAction,
+        /// Where a seek lands, as a fraction of the playable range.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        position: Option<f64>,
     },
     ShowControl {
         control: NetworkLinkShowControl,
@@ -780,7 +789,10 @@ fn requires_control_ack(cue: &NetworkLinkCue) -> bool {
                 | NetworkLinkShowControl::Prop
                 | NetworkLinkShowControl::Message
                 | NetworkLinkShowControl::StageLayout
-                | NetworkLinkShowControl::Announcement,
+                | NetworkLinkShowControl::Announcement
+                | NetworkLinkShowControl::AudienceLook
+                | NetworkLinkShowControl::Capture
+                | NetworkLinkShowControl::PlaylistHeader,
             ..
         } => true,
         NetworkLinkCue::ShowControl {
@@ -1142,10 +1154,12 @@ pub fn receive_and_apply(app: &Host, body: &[u8]) -> Result<Value, String> {
                 | "message"
                 | "prop"
                 | "stageLayout"
+                | "audienceLook"
                 | "timerDefinition"
                 | "messageDefinition"
                 | "announcement"
                 | "timelineAction"
+                | "playlistHeader"
                 | "clearGroup"
         ) {
         state

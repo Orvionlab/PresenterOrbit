@@ -319,6 +319,7 @@ impl RemoteStatusHandle {
                             | "audioInput"
                             | "videoInput"
                             | "timelineAction"
+                            | "playlistHeader"
                     )
                 ))
             || (status == "completed" && command != Some("macro"))
@@ -375,7 +376,9 @@ impl RemoteStatusHandle {
                         | "libraryCue"
                         | "playlistCue"
                         | "announcement"
+                        | "audienceLook"
                         | "timelineAction"
+                        | "playlistHeader"
                         | "clearGroup"
                 )
             })
@@ -1693,7 +1696,7 @@ fn execute_command(
                 }
                 if result["ok"] == true {
                     if let Err(error) =
-                        crate::network_link_commands::share_command(app, &payload, &result["patch"])
+                        crate::network_link_commands::share_command(app, &payload, &result)
                     {
                         result["linkError"] = json!(error);
                     }

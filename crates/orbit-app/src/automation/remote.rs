@@ -200,6 +200,22 @@ fn dispatch(runtime: &Runtime, request: &Value, cx: &mut App) {
         report(runtime, request, Ok(()), cx);
         return;
     }
+    if command == "playlistHeader" {
+        let actions = entries(&runtime.content.read(cx).workspace["playlist"])
+            .into_iter()
+            .find(|playlist| playlist["id"] == request["playlistId"])
+            .and_then(|playlist| {
+                entries(&playlist["items"])
+                    .into_iter()
+                    .find(|entry| entry["id"] == request["playlistEntryId"])
+            })
+            .map(|entry| entries(&entry["actions"]));
+        let result = actions
+            .map(|actions| super::run(runtime, actions, 0, cx))
+            .ok_or_else(|| "The playlist header is unavailable in the active workspace.".into());
+        report(runtime, request, result, cx);
+        return;
+    }
     if command == "audienceLook" {
         let look = entries(&runtime.content.read(cx).workspace["audienceLooks"])
             .into_iter()
@@ -509,6 +525,15 @@ fn definitions(runtime: &Runtime, request: &Value, cx: &mut App) {
             } else {
                 result
             };
+            if result.is_ok() && request["linked"] != true {
+                let kind = if request["command"] == "timerDefinition" {
+                    "timer-definition"
+                } else {
+                    "message-definition"
+                };
+                let action = json!({"type":kind,"targetId":request["id"]});
+                crate::cues::actions::share_action(&runtime, action, cx);
+            }
             report(&runtime, &request, result, cx);
         });
     })

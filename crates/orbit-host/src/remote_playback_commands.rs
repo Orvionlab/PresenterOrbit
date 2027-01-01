@@ -46,13 +46,16 @@ pub(crate) fn seek(app: &Host, state: &AppState, payload: &Value) -> Result<Valu
             return Ok(json!({"ok":false,"status":"invalid-target","changed":false,"error":error}))
         }
     };
+    let position = command["position"].clone();
     if let Err(error) = (app.state::<crate::ProgramPlayback>().control)(app, command) {
         return Ok(json!({"ok":false,"status":"error","error":error}));
     }
     if payload["action"] == "restart" {
         let mut resume = payload.clone();
         resume["action"] = json!("play");
-        return play(app, state, &resume);
+        let mut result = play(app, state, &resume)?;
+        result["position"] = position;
+        return Ok(result);
     }
     let revision = crate::lock_output_snapshot_state(&state.output_snapshot)?.revision;
     let _ = app.emit_to(
@@ -60,7 +63,9 @@ pub(crate) fn seek(app: &Host, state: &AppState, payload: &Value) -> Result<Valu
         "native-output-state-patch",
         json!({"source":"remote","revision":revision,"patch":{}}),
     );
-    Ok(json!({"ok":true,"status":"applied","changed":true,"revision":revision,"patch":{}}))
+    Ok(
+        json!({"ok":true,"status":"applied","changed":true,"revision":revision,"patch":{},"position":position}),
+    )
 }
 
 /// Resumes the live video or audio. The program is told as well: only a command, not the output scene, starts a

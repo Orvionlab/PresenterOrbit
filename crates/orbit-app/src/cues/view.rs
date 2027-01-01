@@ -2897,6 +2897,7 @@ impl CueView {
         }
         if entry.kind == EntryKind::Header {
             let actions = headers::actions(&entry);
+            let shared = json!({"type":"playlist-header","playlistId":playlist,"entryId":entry.id});
             let trigger = runtime.clone();
             let settings = runtime.clone();
             let id = entry.id.clone();
@@ -2936,6 +2937,7 @@ impl CueView {
                     .disabled(actions.is_empty())
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
+                        crate::cues::actions::share_action(&trigger, shared.clone(), cx);
                         crate::automation::run_operator(&trigger, actions.clone(), cx);
                     }),
                 )

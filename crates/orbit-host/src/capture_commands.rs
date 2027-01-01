@@ -427,6 +427,16 @@ pub fn capture_status(state: &AppState) -> Result<Value, String> {
         .clone()))
 }
 
+/// Keeps the status of the recording that runs in the output process, for remotes and stage screens.
+pub(crate) fn accept_status(state: &AppState, status: Value) -> Result<Value, String> {
+    *state
+        .capture_status
+        .lock()
+        .map_err(|_| "Recording status is unavailable.")? = serde_json::from_value(status)
+        .map_err(|error| format!("Invalid recording status: {error}"))?;
+    Ok(Value::Null)
+}
+
 pub(crate) fn attach_status(scene: &mut Value, status: &Value) {
     let Some(object) = scene.as_object_mut() else {
         return;
@@ -465,14 +475,22 @@ pub(crate) fn execute_remote(
 ) -> Result<Value, String> {
     let path = active_workspace(state, payload["workspacePath"].clone())?;
     let status = match payload["action"].as_str() {
-        Some("start") => start_capture(app, state, &[json!(path), payload["id"].clone()])?,
+        Some("start") => {
+            let resolved =
+                resolve_capture_start(app, state, &[json!(path), payload["id"].clone()])?;
+            (app.state::<crate::ProgramPlayback>().capture)(
+                app,
+                "startCaptureResolved",
+                vec![resolved],
+            )?
+        }
         Some("stop") => {
-            let io = lock_workspace_io(state)?;
-            io.require_active(&path)?;
-            stop_capture(state)?
+            lock_workspace_io(state)?.require_active(&path)?;
+            (app.state::<crate::ProgramPlayback>().capture)(app, "stopCapture", vec![])?
         }
         _ => return Err("Unsupported capture action.".into()),
     };
+    accept_status(state, status.clone())?;
     Ok(
         json!({"ok":!status["error"].is_string(),"error":status["error"],"status":if status["active"] == true {"recording"} else if status["finalizing"] == true {"finalizing"} else if status["error"].is_string() {"error"} else {"idle"},"captureStatus":status}),
     )

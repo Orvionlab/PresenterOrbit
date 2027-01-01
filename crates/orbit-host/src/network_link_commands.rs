@@ -130,15 +130,40 @@ pub(crate) fn share_action(app: &Host, workspace: &str, action: &Value) -> Resul
         return Ok(());
     }
     let path = json!(workspace);
-    if let Some(cue) = crate::network_link_cue::action(&read(state, &path)?, action)? {
-        run(app, state, "sendNetworkLinkCue", &[path, cue])?;
+    send_action(app, state, &path, &read(state, &path)?, action)
+}
+
+fn send_action(
+    app: &Host,
+    state: &AppState,
+    path: &Value,
+    workspace: &crate::workspace_document::WorkspaceDocument,
+    action: &Value,
+) -> Result<(), String> {
+    let mut action = std::borrow::Cow::Borrowed(action);
+    if action["type"] == "stage-layout" {
+        let output = crate::lock_output_snapshot_state(&state.output_snapshot)?;
+        let screens = output
+            .cache
+            .as_ref()
+            .map(|cached| crate::network_link_controls::stage_screen_ids(&cached.snapshot))
+            .transpose()?
+            .unwrap_or_default();
+        let index = screens
+            .iter()
+            .position(|id| action["screenId"] == id.as_str())
+            .ok_or("Network Link stage screen position is unavailable.")?;
+        action.to_mut()["screenIndex"] = json!(index);
+    }
+    if let Some(cue) = crate::network_link_cue::action(workspace, &action)? {
+        run(app, state, "sendNetworkLinkCue", &[path.clone(), cue])?;
     }
     Ok(())
 }
 
-/// Repeats a command of the web remote or the HTTP API on the linked computers. `patch` is what a native command
-/// changed.
-pub(crate) fn share_command(app: &Host, payload: &Value, patch: &Value) -> Result<(), String> {
+/// Repeats a command of the web remote or the HTTP API on the linked computers. `result` is the answer of a
+/// native command.
+pub(crate) fn share_command(app: &Host, payload: &Value, result: &Value) -> Result<(), String> {
     let state = app.state::<AppState>();
     if !can_send(state)? {
         return Ok(());
@@ -181,13 +206,37 @@ pub(crate) fn share_command(app: &Host, payload: &Value, patch: &Value) -> Resul
         (Some("media"), Some("trigger" | "play" | "pause" | "stop")) => {
             json!({"type":"media","targetId":id,"value":operation})
         }
+        (Some("media"), Some("seek" | "restart" | "inPoint" | "outPoint")) => {
+            json!({"type":"media","targetId":id,"value":"seek","position":result["position"]})
+        }
+        (Some("stageLayout"), _) => {
+            json!({"type":"stage-layout","targetId":id,"screenId":payload["screenId"]})
+        }
+        (Some("stageMessage"), _) => {
+            json!({"type":"stage-message","value":operation,"text":payload["text"]})
+        }
+        (Some("ticker"), _) => json!({
+            "type":"ticker","targetId":id,"value":payload["type"],"seconds":payload["seconds"],
+        }),
+        (Some("capture"), Some("start")) => {
+            json!({"type":"capture","targetId":id,"value":"start"})
+        }
+        (Some("capture"), _) => {
+            let preset = &result["captureStatus"]["presetId"];
+            if preset.as_str().is_none_or(str::is_empty) {
+                return Ok(());
+            }
+            json!({"type":"capture","targetId":preset,"value":"stop"})
+        }
         (Some("media"), Some("previous" | "next")) => json!({
-            "type":"media","targetId":patch["audioId"],"libraryId":payload["playlistId"],"value":"trigger",
+            "type":"media","targetId":result["patch"]["audioId"],"libraryId":payload["playlistId"],"value":"trigger",
         }),
         _ => return Ok(()),
     };
-    if let Some(cue) = crate::network_link_cue::action(&workspace, &action)? {
-        run(app, state, "sendNetworkLinkCue", &[path, cue])?;
+    send_action(app, state, &path, &workspace, &action)?;
+    if payload["command"] == "media" && payload["action"] == "restart" {
+        let play = json!({"type":"media","targetId":id,"value":"play"});
+        send_action(app, state, &path, &workspace, &play)?;
     }
     Ok(())
 }

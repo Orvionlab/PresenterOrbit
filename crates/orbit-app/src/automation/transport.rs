@@ -196,10 +196,13 @@ impl Transport {
             .detach();
         let progress = range_state(0., 1., 0.001, 0., cx);
         cx.subscribe(&progress, |this, _, event: &SliderEvent, cx| {
-            let SliderEvent::Change(value) = event else {
-                return;
-            };
-            this.seek("seek", Some(value.end()), cx);
+            match event {
+                SliderEvent::Change(value) => this.seek("seek", Some(value.end()), cx),
+                // Linked computers only follow where the drag ends.
+                SliderEvent::Release(value) => {
+                    this.share_media("seek", Some(value.end().into()), cx)
+                }
+            }
         })
         .detach();
         Self {
@@ -265,11 +268,36 @@ impl Transport {
 
     fn jump_to(&mut self, seconds: f64, cx: &mut Context<Self>) {
         if let Some((start, end)) = self.playback_range(cx) {
-            self.seek(
-                "seek",
-                Some(((seconds - start) / (end - start)).clamp(0., 1.) as f32),
-                cx,
-            );
+            let position = ((seconds - start) / (end - start)).clamp(0., 1.);
+            self.seek("seek", Some(position as f32), cx);
+            self.share_media("seek", Some(position), cx);
+        }
+    }
+
+    /// Ten seconds back or forward.
+    fn skip(&mut self, action: &str, cx: &mut Context<Self>) {
+        let offset = if action == "backward" { -10. } else { 10. };
+        let position = self
+            .playback_range(cx)
+            .zip(self.playback["currentTime"].as_f64())
+            .map(|((start, end), now)| ((now + offset - start) / (end - start)).clamp(0., 1.));
+        self.seek(action, None, cx);
+        if position.is_some() {
+            self.share_media("seek", position, cx);
+        }
+    }
+
+    fn share_media(&self, value: &str, position: Option<f64>, cx: &mut Context<Self>) {
+        let live = &self.runtime.output.read(cx).live;
+        let id = &live[match self.layer {
+            "music" => "audioId",
+            "media" => "backgroundId",
+            _ => return,
+        }];
+        // Media of the slide itself has no position of its own.
+        if id.as_str().is_some_and(|id| !id.is_empty()) {
+            let action = json!({"type":"media","targetId":id,"value":value,"position":position});
+            crate::cues::actions::share_action(&self.runtime, action, cx);
         }
     }
 
@@ -734,23 +762,8 @@ impl Transport {
                                         cx,
                                     );
                                 } else {
-                                    let live = &this.runtime.output.read(cx).live;
-                                    let id = &live[if layer == "music" {
-                                        "audioId"
-                                    } else {
-                                        "backgroundId"
-                                    }];
-                                    // Media of the slide itself has no position of its own.
-                                    if id.as_str().is_some_and(|id| !id.is_empty()) {
-                                        let value = if playing { "pause" } else { "play" };
-                                        let action =
-                                            json!({"type":"media","targetId":id,"value":value});
-                                        crate::cues::actions::share_action(
-                                            &this.runtime,
-                                            action,
-                                            cx,
-                                        );
-                                    }
+                                    let value = if playing { "pause" } else { "play" };
+                                    this.share_media(value, None, cx);
                                     this.control(command(layer, action), cx);
                                 }
                             })),
@@ -769,7 +782,7 @@ impl Transport {
                 .large_icon()
                 .foreground_hover(false)
                 .disabled(duration.is_none())
-                .on_click(cx.listener(move |this, _, _, cx| this.seek(action, None, cx)))
+                .on_click(cx.listener(move |this, _, _, cx| this.skip(action, cx)))
                 .into_any_element()
             });
         }

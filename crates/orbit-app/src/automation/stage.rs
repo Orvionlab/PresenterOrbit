@@ -38,12 +38,28 @@ pub fn stage_screens(config: &Value) -> Vec<(String, Value)> {
         .collect()
 }
 
+pub(crate) fn share_layout(
+    runtime: &Runtime,
+    screen_id: &str,
+    layout_id: &str,
+    cx: &mut gpui::App,
+) {
+    let action = json!({"type": "stage-layout", "targetId": layout_id, "screenId": screen_id});
+    crate::cues::actions::share_action(runtime, action, cx);
+}
+
+fn share_message(runtime: &Runtime, value: &str, text: &str, cx: &mut gpui::App) {
+    let action = json!({"type": "stage-message", "value": value, "text": text});
+    crate::cues::actions::share_action(runtime, action, cx);
+}
+
 fn assign_layout(runtime: &Runtime, screen_id: &str, layout_id: &str, cx: &mut gpui::App) {
     crate::output::windows::mutate_config(
         runtime,
         json!({"type": "setStageAssignment", "screenId": screen_id, "layoutId": layout_id}),
         cx,
     );
+    share_layout(runtime, screen_id, layout_id, cx);
 }
 
 pub struct StagePanel {
@@ -482,6 +498,7 @@ impl StagePanel {
             if matches!(event, InputEvent::Change) {
                 let text = state.read(cx).value().to_string();
                 let mutation = json!({"type": "setMessageText", "text": text});
+                share_message(&this.runtime, "edit", &text, cx);
                 crate::cues::actions::edit_native_before_save(&this.runtime, cx, move |live| {
                     live["stageMessage"]["text"] = json!(text);
                     Ok(())
@@ -499,6 +516,8 @@ impl StagePanel {
         };
         let text = area.read(cx).value().to_string();
         let state = if visible { "visible" } else { "hidden" };
+        share_message(&self.runtime, "edit", &text, cx);
+        share_message(&self.runtime, if visible { "show" } else { "hide" }, "", cx);
         crate::cues::actions::edit_native_before_save(&self.runtime, cx, move |live| {
             live["stageMessage"] = json!({"text": text, "state": state});
             Ok(())

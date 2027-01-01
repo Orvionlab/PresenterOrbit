@@ -36,7 +36,7 @@ impl CaptureState {
             };
             if !busy {
                 let host = host.clone();
-                let next = cx.background_spawn(async move { status(&host) }).await;
+                let next = cx.background_spawn(async move { poll_status(&host) }).await;
                 let _ = state.update(cx, |state, cx| {
                     if let Ok(next) = next {
                         if state.generation == generation && state.status != next {
@@ -82,19 +82,32 @@ pub fn saved_stream_key(
 
 pub fn run(runtime: &Runtime, start_id: Option<String>, cx: &mut App) {
     let workspace = runtime.content.read(cx).workspace_path.clone();
-    let path = runtime.capture.read(cx).status["filePath"]
-        .as_str()
-        .map(str::to_owned);
+    let status = &runtime.capture.read(cx).status;
+    let path = status["filePath"].as_str().map(str::to_owned);
+    let preset = status["presetId"].clone();
     request(
         runtime,
         start_id.is_some(),
         cx,
         move |host| match start_id {
-            Some(id) => start(host, &workspace, &id),
-            None => stop_if_current(
-                host,
-                &path.ok_or("The current recording path is unavailable.")?,
-            ),
+            Some(id) => {
+                let status = start(host, &workspace, &id)?;
+                if !status["error"].is_string() {
+                    let action = json!({"type":"capture","targetId":id,"value":"start"});
+                    host.share_action(&workspace, &action)?;
+                }
+                Ok(status)
+            }
+            None => {
+                // A failed link must not keep this recording running.
+                let action = json!({"type":"capture","targetId":preset,"value":"stop"});
+                let shared = host.share_action(&workspace, &action);
+                let status = stop_if_current(
+                    host,
+                    &path.ok_or("The current recording path is unavailable.")?,
+                )?;
+                shared.map(|()| status)
+            }
         },
     );
 }
@@ -159,6 +172,17 @@ pub fn stop(host: &Host) -> Result<Value, String> {
 /// `stopCapture` for the recording the operator was asked about: it does nothing when another one runs.
 pub fn stop_if_current(host: &Host, file_path: &str) -> Result<Value, String> {
     output_call(host, "stopCapture", vec![json!(file_path)])
+}
+
+fn poll_status(host: &Host) -> Result<Value, String> {
+    let next = status(host)?;
+    if host
+        .try_state::<crate::output_process::OutputRoute>()
+        .is_some()
+    {
+        host.invoke("acceptCaptureStatus", vec![next.clone()])?;
+    }
+    Ok(next)
 }
 
 /// `getCaptureStatus` of the recording that runs in the output process.
