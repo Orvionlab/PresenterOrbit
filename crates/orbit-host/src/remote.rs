@@ -521,7 +521,17 @@ pub fn build_output_remote_status(snapshot: &Value) -> Result<Value, String> {
     let slide_id = input.live_slide_id.as_deref();
     let slide_index = slide_id
         .and_then(|id| live_slide_index(&slides, id, input.live_cue_instance_id.as_deref()));
-    let current_slide = slide_index.and_then(|index| slides.get(index).map(slide_summary));
+    let mut current_slide = slide_index.and_then(|index| slides.get(index).map(slide_summary));
+    if let Some(slide) = &mut current_slide {
+        let live = &snapshot["liveSlide"];
+        let theme = crate::native_automation::resolve_live_theme(snapshot, live)?;
+        let steps = crate::slide_build_steps(live, theme.as_ref());
+        let shown = steps
+            .iter()
+            .filter(|step| **step as f64 <= input.live_build_step)
+            .count();
+        slide["builds"] = json!({ "shown": shown, "total": steps.len() });
+    }
     let previous_slide = slide_index
         .filter(|index| *index > 0)
         .and_then(|index| slides.get(index - 1).map(slide_summary));

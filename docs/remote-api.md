@@ -289,7 +289,7 @@ The status response also includes the current `workspacePath` and persisted `aud
 
 `POST /api/v1/command` accepts JSON:
 
-`currentSlide`, `previousSlide`, and `nextSlide` include `cueInstanceId` as well as `id`, `title`, and `text`. The Live view of the web remote shows the next slide and triggers that exact arrangement occurrence with the current presentation/playlist identity. At the end of the arrangement it shows an end marker instead.
+`currentSlide.builds` counts the builds of the live slide (`total`) and how many are on screen (`shown`). A `cue`, `libraryCue` or `playlistCue` with `advanceBuilds: true` runs the next build when it names the slide that is already live, and takes the slide otherwise. `currentSlide`, `previousSlide`, and `nextSlide` include `cueInstanceId` as well as `id`, `title`, and `text`. The Live view of the web remote shows the next slide and triggers that exact arrangement occurrence with the current presentation/playlist identity. At the end of the arrangement it shows an end marker instead.
 
 The browser timer panel shows running/paused values calculated from the run anchors and the status response's `serverTimeMs` (current server epoch milliseconds), including elapsed and negative overrun values. `updatedAt` continues to identify snapshot acceptance time; `serverTimeMs` refreshes on every status response. It accepts a signed numeric seconds adjustment through `increment`. A status update preserves the adjustment field and keyboard focus. An absent run is shown as not started. These live controls do not change persisted timer definitions; Edit timers does (see `timerDefinition`).
 
@@ -303,7 +303,7 @@ The browser timer panel shows running/paused values calculated from the run anch
 | `playlistCue` | `workspacePath`, `playlistId`, `playlistEntryId`, `presentationId`, `slideId`, `cueInstanceId` | Trigger an enabled exact cue from a persisted presentation occurrence and its entry arrangement; retain that exact playlist context |
 | `stageMessage` | `workspacePath`, `action`; `text` for edit | `edit`, `show`, `hide`, or `clear` the accepted live stage message; editing preserves visibility, clearing removes text and visibility |
 | `nextSlide`, `previousSlide`, `clearAll` | `command` | Existing synchronous output controls |
-| `clearLayer` | `layer` | Existing layer control |
+| `clearLayer` | `layer` | Takes the content of one layer off the output, like the clear buttons of the app. The layer stays on in the Look. |
 | `nextItem`, `previousItem` | `command` | Existing renderer item navigation; queued asynchronously |
 | `audienceLook` | `id`, `workspacePath` | Activate a persisted Audience Look through the local validated screen mutation controller |
 | `capture` | `action`, `workspacePath`; `id` for start | `start` runs a saved recording preset, with its audio and stream destination if it has them; `stop` waits for encoder finalization |
@@ -381,7 +381,7 @@ Open `/` on the configured remote port for the authenticated browser operator pa
 - **Media:** playback of the live video and audio, and the media bins.
 - **Controls:** timers, clear groups, messages, props, looks, macros, stage message, stage layouts, announcements, tickers, recording, and editing timers and messages.
 
-The arrow keys, Page Up/Down and the space bar change slides in Show and Live. The live output is a still that the page requests again about once a second, without sound. The page follows `GET /api/v1/events` and polls the status when no stream is free.
+The arrow keys, Page Up/Down and the space bar change slides in Show and Live. Next, or selecting the slide that is live, first runs the remaining builds of that slide; dots on a slide show its builds. The live output is a series of stills without sound: the page requests one on every change, a few per second during a transition or video, and otherwise one per second. The page follows `GET /api/v1/events` and polls the status when no stream is free.
 
 `GET /api/v1/image/slide?presentation=…&slide=…` returns a JPEG of a slide. `GET /api/v1/image/{kind}?id=…` does the same for `media`, `props`, `stageLayouts` and `output` (the live picture of a screen). The IDs are those of the status and `size` sets the longest side (1–1920, default 400). Except for `output`, browsers may cache the images for an hour; add the status field `workspaceRevision` to the address to fetch them again after an edit. `GET /api/v1/clock` returns the position and duration of the playing video (`media`) and audio (`audio`), or null. All three take the same sign-in as the status.
 

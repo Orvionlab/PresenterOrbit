@@ -81,6 +81,9 @@ body[data-view=show] #media,body[data-view=show] #controls,body[data-view=live] 
 .textlist .cue{flex-direction:row}
 .textlist .picture{display:none}
 .textlist .caption{width:120px;flex:none}
+.dots{position:absolute;inset:auto 0 4px;display:flex;flex-wrap:wrap;justify-content:center;gap:3px}
+.dots i{width:9px;height:9px;border:1px solid #151515;border-radius:50%;background:#bdbdbd}
+.dots i.shown{background:var(--on)}
 .cue .words{display:none}
 .textlist .words{display:block;flex:1;padding:6px 10px;white-space:pre-line}
 
@@ -245,7 +248,7 @@ function open(view) {
   document.body.dataset.view = view; store('view', view);
   for (const node of $('nav').children) node.toggleAttribute('aria-current', false);
   $(`nav-${view}`).setAttribute('aria-current', 'page');
-  render(); void readClocks(); void showOutput();
+  render(); void readClocks(); void showOutput(true);
 }
 $('nav').append(...Object.entries(views).map(([id, name]) => button(name, () => open(id), {id: `nav-${id}`})));
 $('clear-all').onclick = () => send({command: 'clearAll'});
@@ -304,6 +307,7 @@ function renderList() {
     return shown.length ? shown : el('p', {className: 'empty', textContent: words ? 'Nothing found' : 'Nothing here yet'});
   });
 }
+const progress = () => { const builds = S.currentSlide?.builds; return builds?.total ? `Build ${builds.shown} of ${builds.total}` : ''; };
 const details = id => allPresentations().find(({item}) => item.id === id)?.item.modern;
 function renderSlides() {
   const now = selection();
@@ -315,19 +319,22 @@ function renderSlides() {
   ]);
   $('cues').className = layout === 'list' ? 'textlist' : '';
   const source = now && details(now.presentation), styles = new Map();
+  const builds = new Map(source?.slides?.map(slide => [slide.id, slide.builds]));
   for (const slide of source?.slides ?? []) {
     const setting = source.groupSettings?.find(entry => entry.id === slide.groupId || (slide.groupName && entry.name === slide.groupName));
     styles.set(slide.id, [slide.groupName || setting?.name || '', slide.groupColor || setting?.color || '']);
   }
-  pane('cues', [S.workspaceRevision, now?.cue, now?.slides, [...styles.values()]], () => {
+  pane('cues', [S.workspaceRevision, now?.cue, now?.slides, [...styles.values()], [...builds.values()]], () => {
     if (!now) return el('p', {className: 'empty', textContent: 'Choose a presentation'});
     return el('div', {className: 'grid'}, now.slides.map(slide => {
       const [group, color] = styles.get(slide.id) ?? ['', ''], dark = /^#[0-9a-f]{6}$/i.test(color) && [1, 3, 5].reduce((sum, at, index) => sum + parseInt(color.slice(at, at + 2), 16) * [.299, .587, .114][index], 0) < 150;
       const caption = el('span', {className: 'caption'}, el('b', {textContent: slide.index}), el('span', {className: 'ellipsis', textContent: [group, slide.title].filter(Boolean).join(' · ')}));
       if (/^#[0-9a-f]{6}$/i.test(color)) { caption.style.background = color; caption.style.color = dark ? '#fff' : '#050607'; }
+      const preview = frame(picture('slide', {presentation: now.presentation, slide: slide.id}, 480), slide.text ?? '');
+      if (builds.get(slide.id)) preview.append(el('div', {className: 'dots', title: `${builds.get(slide.id)} builds`}, Array.from({length: builds.get(slide.id)}, () => el('i'))));
       return el('button', {type: 'button', className: 'cue', disabled: slide.disabled, ariaLabel: `${slide.index}. ${group || slide.title || ''} ${slide.text ?? ''}`, data: {slide: slide.id, instance: slide.cueInstanceId ?? '', key: `${slide.id}/${slide.cueInstanceId ?? ''}`},
-        onclick: () => send({...now.cue, slideId: slide.id, cueInstanceId: slide.cueInstanceId ?? null})},
-      frame(picture('slide', {presentation: now.presentation, slide: slide.id}, 480), slide.text ?? ''), caption, el('span', {className: 'words', textContent: slide.text ?? ''}));
+        onclick: () => send({...now.cue, slideId: slide.id, cueInstanceId: slide.cueInstanceId ?? null, advanceBuilds: true})},
+      preview, caption, el('span', {className: 'words', textContent: slide.text ?? ''}));
     }));
   });
   const live = now && S.presentation?.id === now.presentation && (S.presentation.playlistEntryId ?? null) === now.entry ? S.currentSlide : null;
@@ -336,6 +343,7 @@ function renderSlides() {
     if (on && !node.classList.contains('live')) node.scrollIntoView({block: 'nearest', behavior: 'smooth'});
     node.classList.toggle('live', on);
     node.toggleAttribute('aria-current', on);
+    node.querySelectorAll('.dots i').forEach((dot, index) => dot.classList.toggle('shown', on && index < (live.builds?.shown ?? 0)));
   }
 }
 
@@ -346,7 +354,7 @@ function renderLive() {
   if (!list.some(screen => screen.id === output)) output = (list.find(screen => screen.type !== 'stage') ?? list[0])?.id ?? null;
   pane('program', [output, list.map(screen => [screen.id, screen.label, screen.active])], () => [
     el('figure', {}, el('div', {className: 'picture'}, el('img', {id: 'output', alt: 'Live output'})),
-      el('figcaption', {}, list.length > 1 ? el('select', {ariaLabel: 'Screen', data: {key: 'screen'}, onchange: event => { output = event.target.value; render(); void showOutput(); }}, list.map(screen => el('option', {value: screen.id, textContent: screen.label, selected: screen.id === output}))) : el('span', {textContent: list[0]?.label ?? 'No screens'}),
+      el('figcaption', {}, list.length > 1 ? el('select', {ariaLabel: 'Screen', data: {key: 'screen'}, onchange: event => { output = event.target.value; render(); void showOutput(true); }}, list.map(screen => el('option', {value: screen.id, textContent: screen.label, selected: screen.id === output}))) : el('span', {textContent: list[0]?.label ?? 'No screens'}),
         el('span', {className: 'muted', textContent: list.find(screen => screen.id === output)?.active ? 'Screen on' : 'Screen off'}))),
     el('div', {className: 'step'}, step()),
     el('div', {className: 'step'}, button('Previous item', () => send({command: 'previousItem'})), button('Next item', () => send({command: 'nextItem'}))),
@@ -357,7 +365,7 @@ function renderLive() {
       slide ? el(props ? 'button' : 'div', {...props, className: props ? 'cue' : ''}, frame(picture('slide', {presentation: live.id, slide: slide.id}, 480), slide.text)) : el('p', {className: 'muted', textContent: name === 'Next' && live ? 'End of the presentation' : 'Nothing is live'}),
       slide?.text ? el('p', {className: 'words big', textContent: slide.text}) : null);
     return [
-      live ? el('p', {className: 'muted', textContent: `${live.title} · ${live.slideIndex ?? '–'} of ${live.slideCount}`}) : null,
+      live ? el('p', {className: 'muted', textContent: [live.title, `${live.slideIndex ?? '–'} of ${live.slideCount}`, progress()].filter(Boolean).join(' · ')}) : null,
       S.currentSlide?.notes ? el('p', {className: 'notes', textContent: S.currentSlide.notes}) : null,
       el('div', {className: 'pair'}, show('Current', S.currentSlide), show('Next', S.nextSlide, S.nextSlide && {type: 'button', ariaLabel: 'Show the next slide', onclick: () => send({command: 'cue', presentationId: live.id, playlistEntryId: live.playlistEntryId ?? null, slideId: S.nextSlide.id, cueInstanceId: S.nextSlide.cueInstanceId ?? null})})),
       timers().length ? el('div', {}, timers().map(timer => el('div', {className: 'row'}, el('span', {className: 'grow ellipsis', textContent: timer.name}), el('b', {className: 'time', data: {timer: timer.id}})))) : null,
@@ -367,20 +375,26 @@ function renderLive() {
 }
 const active = () => ({slide: Boolean(S.currentSlide), media: Boolean(S.background?.id), videoInput: Boolean(S.liveVideoInputId), props: Boolean(S.livePropIds?.length), messages: Boolean(S.activeMessage), announcements: Boolean(S.announcements?.slide), music: Boolean(S.audio?.id)});
 const clearButtons = () => el('div', {className: 'buttons', role: 'group', ariaLabel: 'Clear layers'}, Object.entries(layers).map(([layer, name]) => button(`Clear ${name.toLowerCase()}`, () => send({command: 'clearLayer', layer}), {className: active()[layer] ? 'on' : ''})));
-let fetching = false;
-async function showOutput() {
-  const node = $('output');
-  if (fetching || document.hidden || !connected || !node?.offsetParent || !output) return;
-  fetching = true;
-  await new Promise(resolve => {
-    const next = new Image();
-    next.onload = () => { node.src = next.src; resolve(); };
-    next.onerror = () => { node.removeAttribute('src'); resolve(); };
-    next.src = `/api/v1/image/output?${new URLSearchParams({id: output, size: 960, t: Date.now()})}`;
-  });
-  fetching = false;
+let fetching = false, outputTimer, changedAt = 0;
+// A change shows at once and keeps its transition in view; after that the picture follows more slowly.
+async function showOutput(changed = false) {
+  if (changed) changedAt = Date.now();
+  if (fetching) return;
+  clearTimeout(outputTimer);
+  const node = $('output'), started = Date.now();
+  if (!document.hidden && connected && node?.offsetParent && output) {
+    fetching = true;
+    await new Promise(resolve => {
+      const next = new Image();
+      next.onload = () => { node.src = next.src; resolve(); };
+      next.onerror = () => { node.removeAttribute('src'); resolve(); };
+      next.src = `/api/v1/image/output?${new URLSearchParams({id: output, size: 960, t: started})}`;
+    });
+    fetching = false;
+  }
+  const moving = S?.background?.id && !S.background.paused && mediaItems().find(item => item.id === S.background.id)?.type === 'video';
+  outputTimer = setTimeout(showOutput, changedAt > started ? 0 : Date.now() - changedAt < 2000 ? 120 : moving ? 400 : 1000);
 }
-setInterval(showOutput, 700);
 
 // Timers
 const timers = () => S.timers?.filter(timer => S.timerRuns?.[timer.id]) ?? [];
@@ -515,6 +529,8 @@ function accept(status) {
   // A restarted Orbit counts its revisions from zero again.
   if (!connected) load = Date.now();
   status.workspaceRevision = `${load}-${status.workspaceRevision ?? 0}`;
+  const shows = entry => entry && JSON.stringify([entry.currentSlide, entry.background, entry.livePropIds, entry.activeMessage, entry.announcements, entry.stageMessage, entry.outputs, entry.liveVideoInputId, entry.timerRuns]);
+  const changed = shows(S) !== shows(status);
   S = status; clockOffset = status.serverTimeMs - Date.now(); connected = true;
   if (workspace !== status.workspacePath) { picked = null; for (const key of Object.keys(drafts)) delete drafts[key]; }
   // The slides follow the live presentation until someone looks at another one.
@@ -522,8 +538,9 @@ function accept(status) {
   if (live && (!picked || (same(picked, was) && !same(live, was)))) { picked = live; if (!was) { kind = live.kind; } }
   if (!picked) { const first = allPresentations()[0]; if (first) picked = {kind: 'library', list: first.library.id, id: first.item.id}; }
   $('dot').className = status.controlsError ? 'bad' : 'ok';
-  $('connection').textContent = status.controlsError || (status.workspacePath ? S.currentSlide ? `Slide ${S.presentation?.slideIndex ?? '–'} of ${S.presentation?.slideCount ?? '–'}` : 'Connected' : 'No active workspace');
+  $('connection').textContent = status.controlsError || (status.workspacePath ? S.currentSlide ? [`Slide ${S.presentation?.slideIndex ?? '–'} of ${S.presentation?.slideCount ?? '–'}`, progress()].filter(Boolean).join(' · ') : 'Connected' : 'No active workspace');
   render();
+  if (changed) void showOutput(true);
 }
 function lost(text) { connected = false; $('dot').className = 'bad'; $('connection').textContent = text; }
 let events, polling = false;
@@ -543,7 +560,8 @@ async function poll() {
   }
   polling = false; listen();
 }
-document.addEventListener('visibilitychange', () => { if (!document.hidden && !polling && events.readyState === EventSource.CLOSED) listen(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) void showOutput(true);
+  if (!document.hidden && !polling && events.readyState === EventSource.CLOSED) listen(); });
 if (store('thumb')) document.documentElement.style.setProperty('--thumb', `${store('thumb')}px`);
 open(views[store('view')] ? store('view') : 'show');
 listen();

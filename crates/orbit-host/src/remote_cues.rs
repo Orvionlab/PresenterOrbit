@@ -205,7 +205,8 @@ fn modern_presentation_source(
                 "label": slide.get("label"),
                 "notes": slide.get("notes"),
                 "size": { "width": slide.get("width"), "height": slide.get("height") },
-                "text": slide.get("content")
+                "text": slide.get("content"),
+                "builds": crate::slide_build_steps(slide, None).len()
             })
         })
         .collect::<Vec<_>>();
